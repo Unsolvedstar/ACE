@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import * as SecureStore from "expo-secure-store";
+import { useQueryClient } from "@tanstack/react-query";
 import { login as loginRequest, logout as logoutRequest } from "../api/auth";
 import { onSessionExpired, REFRESH_TOKEN_STORAGE_KEY, SESSION_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../api/client";
 import type { LoginRequest, Session } from "../types/auth";
@@ -16,6 +17,7 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const queryClient = useQueryClient();
 
   useEffect(() => {
     (async () => {
@@ -42,6 +44,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await SecureStore.deleteItemAsync(REFRESH_TOKEN_STORAGE_KEY);
     await SecureStore.deleteItemAsync(SESSION_STORAGE_KEY);
     setSession(null);
+    // What was loaded belongs to this person. On a shared phone, the next one to sign in would see it
+    // until their own had loaded.
+    queryClient.clear();
   }
 
   const value = useMemo<AuthContextValue>(
