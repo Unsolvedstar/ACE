@@ -18,7 +18,6 @@ export default function BoardListScreen() {
     <View style={styles.container}>
       <Stack.Screen
         options={{
-          title: 'Boards',
           headerRight: () => (
             <View style={styles.headerActions}>
               <Pressable onPress={() => router.push('/incidents')} hitSlop={8}>

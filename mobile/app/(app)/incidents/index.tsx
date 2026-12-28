@@ -1,5 +1,5 @@
 import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
-import { router, Stack } from 'expo-router';
+import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { getMyIncidentReports } from '../../../src/api/incidents';
 import { extractErrorMessage } from '../../../src/api/client';
@@ -46,8 +46,6 @@ export default function IncidentListScreen() {
 
   return (
     <View style={styles.container}>
-      <Stack.Screen options={{ title: 'Incidents & Near Miss' }} />
-
       {queue.length > 0 && (
         <Pressable style={styles.syncBanner} onPress={() => void flush()} disabled={isSyncing}>
           {isSyncing ? (
