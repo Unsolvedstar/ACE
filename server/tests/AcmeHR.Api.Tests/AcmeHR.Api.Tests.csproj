@@ -25,7 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- For UploadLimitTests. -->
+    <!-- For NginxConfigTests. -->
     <None Include="..\..\..\client\nginx.conf" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
