@@ -1,16 +1,19 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { AppState } from "react-native";
+import { Alert, AppState } from "react-native";
 import { useNetworkState } from "expo-network";
 import { useQueryClient } from "@tanstack/react-query";
 import { uploadIncidentPhoto } from "../api/attachments";
-import { isNetworkError, isTemporaryFailure } from "../api/client";
+import { extractErrorMessage, isNetworkError, isRefusal } from "../api/client";
 import { submitIncidentReport } from "../api/incidents";
 import type { Session } from "../types/auth";
 import type { SubmitIncidentReportRequest } from "../types/incidents";
 import {
   enqueueIncident,
   getQueuedIncidents,
+  getQueuedPhoto,
   markQueuedIncidentError,
+  markQueuedPhotoError,
+  markReportSent,
   removeQueuedIncident,
   type IncidentPhoto,
   type QueuedIncidentReport,
@@ -20,22 +23,27 @@ import {
 // moment of coming "back online" to wait for.
 const RETRY_INTERVAL_MS = 30_000;
 
-// For the whole app rather than one provider: signing out and in again starts a new provider while the
-// old one may still be sending, and then both would send the same report.
-let isFlushing = false;
+// What is being sent now. Photos have a turn of their own, so that one that takes minutes on a slow
+// connection never holds up a report. This is for the whole app rather than one provider: signing out
+// and in again starts a new provider while the old one may still be sending, and then both would send
+// the same report.
+const inProgress = new Set<"reports" | "photos">();
 
-// Reports that reached the server. They leave the queue straight away, unless the phone can't update
-// it (its storage may be full), and then they must not be sent again every time.
-const sentReports = new Set<string>();
+// What has been dealt with, by local id: reports that reached the server, with their id there, and photos
+// that did or that never will. The queue is updated straight away, unless the phone can't do that (its
+// storage may be full), and then they must not be sent again every time.
+const sentReports = new Map<string, string>();
+const finishedPhotos = new Set<string>();
 
 interface IncidentSyncContextValue {
-  // The signed-in person's own reports that haven't been sent yet.
+  // The signed-in person's own reports that haven't been sent yet, or that are only missing their photo.
   queue: QueuedIncidentReport[];
-  // Reports that others filed on this phone. They wait until that person signs in.
+  // The same for others who filed reports on this phone. Theirs wait until that person signs in.
   othersQueue: QueuedIncidentReport[];
   isSyncing: boolean;
   flush: () => Promise<void>;
-  queueIncident: (request: SubmitIncidentReportRequest, photo: IncidentPhoto | null) => Promise<void>;
+  // Pass the report's id if it has already reached the server and only its photo has to be sent.
+  queueIncident: (request: SubmitIncidentReportRequest, photo: IncidentPhoto | null, incidentId?: string) => Promise<void>;
 }
 
 const IncidentSyncContext = createContext<IncidentSyncContextValue | undefined>(undefined);
@@ -45,26 +53,28 @@ function isFiledBy(employeeId: string, item: QueuedIncidentReport): boolean {
 }
 
 async function sendReport(item: QueuedIncidentReport): Promise<void> {
-  const created = await submitIncidentReport(item.request);
-  sentReports.add(item.localId);
-  if (item.photoUri) {
-    try {
-      await uploadIncidentPhoto(created.id, {
-        uri: item.photoUri,
-        name: item.photoName ?? "photo.jpg",
-        type: item.photoType ?? "image/jpeg",
-      });
-    } catch {
-      // The report itself made it to the server - a failed photo upload just means no
-      // photo, which isn't worth re-queuing (and re-submitting) the whole report over.
-    }
+  const incidentId = sentReports.get(item.localId) ?? (await submitIncidentReport(item.request)).id;
+  sentReports.set(item.localId, incidentId);
+  await markReportSent(item.localId, incidentId);
+}
+
+// Returns the reason if the photo can never be sent. Throws if it may still work later.
+async function sendPhoto(item: QueuedIncidentReport, incidentId: string): Promise<string | null> {
+  const photo = getQueuedPhoto(item);
+  if (!photo) return "The photo is no longer on this phone.";
+  try {
+    await uploadIncidentPhoto(incidentId, photo);
+    return null;
+  } catch (err) {
+    if (isRefusal(err)) return extractErrorMessage(err);
+    throw err;
   }
 }
 
 /**
- * Drains the locally-queued incident reports (see incidentQueue.ts) while someone is signed in,
- * whichever screen is open: when the device regains connectivity, when the app comes back to the
- * foreground, and every so often while a report is waiting. A report filed with zero signal then
+ * Drains the locally-queued incident reports and their photos (see incidentQueue.ts) while someone is
+ * signed in, whichever screen is open: when the device regains connectivity, when the app comes back to
+ * the foreground, and every so often while something is waiting. A report filed with zero signal then
  * reaches the server without the worker having to do anything else.
  */
 export function IncidentSyncProvider({ session, children }: { session: Session; children: ReactNode }) {
@@ -72,7 +82,7 @@ export function IncidentSyncProvider({ session, children }: { session: Session; 
   const queryClient = useQueryClient();
   const network = useNetworkState();
   const [allQueued, setAllQueued] = useState<QueuedIncidentReport[]>([]);
-  const [isSyncing, setIsSyncing] = useState(false);
+  const [activeSyncs, setActiveSyncs] = useState(0);
   const isSignedInRef = useRef(false);
 
   useEffect(() => {
@@ -86,56 +96,92 @@ export function IncidentSyncProvider({ session, children }: { session: Session; 
     setAllQueued(await getQueuedIncidents());
   }, []);
 
-  const flush = useCallback(async () => {
-    if (isFlushing) return;
-    isFlushing = true;
-    setIsSyncing(true);
-    let isOffline = false;
-    try {
-      const pending = (await getQueuedIncidents()).filter((item) => isFiledBy(employeeId, item));
-      for (const item of pending) {
-        // Signed out: the rest would go out in the name of whoever signs in next.
-        if (!isSignedInRef.current) break;
-        try {
-          if (!sentReports.has(item.localId)) await sendReport(item);
-          await removeQueuedIncident(item.localId);
-        } catch (err) {
-          const message = err instanceof Error ? err.message : "Sync failed";
-          // Not being able to save this is no reason to hold back the other reports.
-          await markQueuedIncidentError(item.localId, message, !isTemporaryFailure(err)).catch(() => {});
-          // Offline, every later item would fail the same way right now. But one that the
-          // server turned down must not hold up the rest.
-          isOffline = isNetworkError(err);
-          if (isOffline) break;
+  // Goes through this person's items one at a time, unless that is already happening. `send` returns
+  // false if there is no connection: every later item would fail the same way right now.
+  const sendEach = useCallback(
+    async (kind: "reports" | "photos", send: (item: QueuedIncidentReport) => Promise<boolean>): Promise<boolean> => {
+      if (inProgress.has(kind)) return true;
+      inProgress.add(kind);
+      setActiveSyncs((count) => count + 1);
+      try {
+        for (const item of (await getQueuedIncidents()).filter((queued) => isFiledBy(employeeId, queued))) {
+          // Signed out: the rest would go out in the name of whoever signs in next.
+          if (!isSignedInRef.current) break;
+          if (!(await send(item))) return false;
         }
+        return true;
+      } finally {
+        inProgress.delete(kind);
+        setActiveSyncs((count) => count - 1);
+        await refreshQueue();
       }
-      await refreshQueue();
-    } finally {
-      isFlushing = false;
-      setIsSyncing(false);
-    }
-    if (!isOffline) {
-      void queryClient.invalidateQueries({ queryKey: ["incidents", "mine"] });
-    }
-  }, [employeeId, queryClient, refreshQueue]);
+    },
+    [employeeId, refreshQueue],
+  );
+
+  const flush = useCallback(async () => {
+    const isOnline = await sendEach("reports", async (item) => {
+      if (item.incidentId) return true;
+      try {
+        await sendReport(item);
+        return true;
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "Sync failed";
+        // Neither a report that the server turned down nor being unable to save this is a reason to
+        // hold back the others.
+        await markQueuedIncidentError(item.localId, message, isRefusal(err)).catch(() => {});
+        return !isNetworkError(err);
+      }
+    });
+    if (!isOnline) return;
+    void queryClient.invalidateQueries({ queryKey: ["incidents", "mine"] });
+
+    await sendEach("photos", async (item) => {
+      const incidentId = item.incidentId ?? sentReports.get(item.localId);
+      // The report itself has to get there first.
+      if (!incidentId || !item.photoUri) return true;
+      try {
+        if (!finishedPhotos.has(item.localId)) {
+          const problem = await sendPhoto(item, incidentId);
+          if (problem) {
+            // Only the person who took it should hear this. It comes up again when they are back.
+            if (!isSignedInRef.current) return true;
+            Alert.alert(
+              "Photo not attached",
+              `Your report "${item.request.title}" was sent, but without its photo. ${problem} You can add one in the web portal.`,
+            );
+          }
+          finishedPhotos.add(item.localId);
+        }
+        await removeQueuedIncident(item);
+        await refreshQueue();
+        return true;
+      } catch (err) {
+        await markQueuedPhotoError(item.localId, extractErrorMessage(err)).catch(() => {});
+        return !isNetworkError(err);
+      }
+    });
+  }, [queryClient, refreshQueue, sendEach]);
 
   const queueIncident = useCallback(
-    async (request: SubmitIncidentReportRequest, photo: IncidentPhoto | null) => {
-      await enqueueIncident(request, photo, { employeeId, fullName });
+    async (request: SubmitIncidentReportRequest, photo: IncidentPhoto | null, incidentId?: string) => {
+      await enqueueIncident(request, photo, { employeeId, fullName }, incidentId);
       await refreshQueue();
+      // The report just got through, so there is a connection.
+      if (incidentId) void flush();
     },
-    [employeeId, fullName, refreshQueue],
+    [employeeId, fullName, flush, refreshQueue],
   );
 
   const value = useMemo<IncidentSyncContextValue>(
     () => ({
       queue: allQueued.filter((item) => isFiledBy(employeeId, item)),
       othersQueue: allQueued.filter((item) => !isFiledBy(employeeId, item)),
-      isSyncing,
+      isSyncing: activeSyncs > 0,
       flush,
       queueIncident,
     }),
-    [allQueued, employeeId, isSyncing, flush, queueIncident],
+    [allQueued, employeeId, activeSyncs, flush, queueIncident],
   );
 
   useEffect(() => {

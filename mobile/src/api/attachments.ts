@@ -23,7 +23,7 @@ export async function uploadTaskProof(
   return data;
 }
 
-// Enough for a large photo over a slow connection. The reports behind it wait for it, so there has to
+// Enough for a large photo over a slow connection. The photos behind it wait for it, so there has to
 // be a limit (see submitIncidentReport).
 const PHOTO_TIMEOUT_MS = 5 * 60_000;
 

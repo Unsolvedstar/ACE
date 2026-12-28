@@ -97,6 +97,12 @@ export function isTemporaryFailure(error: unknown): boolean {
   return status === undefined || status === 408 || status === 429 || status >= 500;
 }
 
+// True if the server looked at this and turned it down, so that sending the same again won't help. Being
+// signed out (401) says nothing about what was sent.
+export function isRefusal(error: unknown): boolean {
+  return axios.isAxiosError(error) && !isTemporaryFailure(error) && error.response?.status !== 401;
+}
+
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {

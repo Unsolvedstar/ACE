@@ -4,12 +4,23 @@ import { useQuery } from '@tanstack/react-query';
 import { getMyIncidentReports } from '../../../src/api/incidents';
 import { extractErrorMessage } from '../../../src/api/client';
 import { useIncidentSync } from '../../../src/offline/IncidentSyncContext';
+import type { QueuedIncidentReport } from '../../../src/offline/incidentQueue';
 import { IncidentSeverityLabels, IncidentStatusLabels, type IncidentReportDto } from '../../../src/types/incidents';
 import { colors } from '../../../src/theme/colors';
 
 type Row =
-  | { kind: 'pending'; localId: string; title: string; severityLabel: string; location: string; hasError: boolean }
-  | { kind: 'synced'; report: IncidentReportDto };
+  | { kind: 'pending'; item: QueuedIncidentReport }
+  // `waitingPhoto` is set if the report's photo still has to be sent.
+  | { kind: 'synced'; report: IncidentReportDto; waitingPhoto?: QueuedIncidentReport };
+
+function syncStatus(item: QueuedIncidentReport): string {
+  if (item.incidentId) return item.lastError ? 'Photo sync failed — will retry' : 'Photo waiting to sync';
+  return item.lastError ? 'Sync failed — will retry' : 'Waiting to sync';
+}
+
+function count(number: number, noun: string): string | null {
+  return number > 0 ? `${number} ${noun}${number === 1 ? '' : 's'}` : null;
+}
 
 export default function IncidentListScreen() {
   const { data, isLoading, isRefetching, error, refetch } = useQuery({
@@ -19,16 +30,18 @@ export default function IncidentListScreen() {
   const { queue, othersQueue, isSyncing, flush } = useIncidentSync();
   const otherReporters = [...new Set(othersQueue.map((q) => q.reportedBy?.fullName))];
 
+  const reports = data ?? [];
+  const waitingPhotos = queue.filter((item) => item.incidentId);
   const rows: Row[] = [
-    ...queue.map((q) => ({
-      kind: 'pending' as const,
-      localId: q.localId,
-      title: q.request.title,
-      severityLabel: IncidentSeverityLabels[q.request.severity],
-      location: q.request.location,
-      hasError: !!q.lastError,
+    // A report that is only missing its photo is one of the server's, so it isn't listed twice.
+    ...queue
+      .filter((item) => !reports.some((report) => report.id === item.incidentId))
+      .map((item) => ({ kind: 'pending' as const, item })),
+    ...reports.map((report) => ({
+      kind: 'synced' as const,
+      report,
+      waitingPhoto: waitingPhotos.find((item) => item.incidentId === report.id),
     })),
-    ...(data ?? []).map((report) => ({ kind: 'synced' as const, report })),
   ];
 
   return (
@@ -41,7 +54,10 @@ export default function IncidentListScreen() {
             <ActivityIndicator size="small" color={colors.ink900} />
           ) : (
             <Text style={styles.syncBannerText}>
-              {queue.length} report{queue.length === 1 ? '' : 's'} waiting to sync — tap to retry now
+              {[count(queue.length - waitingPhotos.length, 'report'), count(waitingPhotos.length, 'photo')]
+                .filter(Boolean)
+                .join(' and ')}{' '}
+              waiting to sync — tap to retry now
             </Text>
           )}
         </Pressable>
@@ -49,8 +65,8 @@ export default function IncidentListScreen() {
 
       {otherReporters.length > 0 && (
         <Text style={styles.othersNote}>
-          This phone also holds unsent reports by {otherReporters.join(', ')}. They will be sent when that person signs in
-          here.
+          This phone also holds unsent reports or photos by {otherReporters.join(', ')}. They will be sent when that
+          person signs in here.
         </Text>
       )}
 
@@ -58,7 +74,7 @@ export default function IncidentListScreen() {
 
       <FlatList
         data={rows}
-        keyExtractor={(row) => (row.kind === 'synced' ? row.report.id : row.localId)}
+        keyExtractor={(row) => (row.kind === 'synced' ? row.report.id : row.item.localId)}
         refreshControl={
           <RefreshControl
             refreshing={isRefetching}
@@ -73,22 +89,23 @@ export default function IncidentListScreen() {
         ListEmptyComponent={
           isLoading ? <ActivityIndicator /> : <Text style={styles.emptyText}>No incidents reported yet.</Text>
         }
-        renderItem={({ item }) =>
-          item.kind === 'pending' ? (
+        renderItem={({ item: row }) =>
+          row.kind === 'pending' ? (
             <View style={[styles.card, styles.pendingCard]}>
-              <Text style={styles.cardTitle}>{item.title}</Text>
+              <Text style={styles.cardTitle}>{row.item.request.title}</Text>
               <Text style={styles.cardMeta}>
-                {item.location} · {item.severityLabel}
+                {row.item.request.location} · {IncidentSeverityLabels[row.item.request.severity]}
               </Text>
-              <Text style={styles.pendingBadge}>{item.hasError ? 'Sync failed — will retry' : 'Waiting to sync'}</Text>
+              <Text style={styles.pendingBadge}>{syncStatus(row.item)}</Text>
             </View>
           ) : (
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>{item.report.title}</Text>
+              <Text style={styles.cardTitle}>{row.report.title}</Text>
               <Text style={styles.cardMeta}>
-                {item.report.location} · {IncidentSeverityLabels[item.report.severity]}
+                {row.report.location} · {IncidentSeverityLabels[row.report.severity]}
               </Text>
-              <Text style={styles.statusBadge}>{IncidentStatusLabels[item.report.status]}</Text>
+              <Text style={styles.statusBadge}>{IncidentStatusLabels[row.report.status]}</Text>
+              {row.waitingPhoto && <Text style={styles.pendingBadge}>{syncStatus(row.waitingPhoto)}</Text>}
             </View>
           )
         }

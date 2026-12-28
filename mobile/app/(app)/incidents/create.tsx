@@ -1,13 +1,14 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import { useQueryClient } from '@tanstack/react-query';
-import { uploadIncidentPhoto } from '../../../src/api/attachments';
 import { extractErrorMessage, isNetworkError } from '../../../src/api/client';
 import { submitIncidentReport } from '../../../src/api/incidents';
 import { useIncidentSync } from '../../../src/offline/IncidentSyncContext';
-import { IncidentSeverity, IncidentSeverityLabels } from '../../../src/types/incidents';
+import type { IncidentPhoto } from '../../../src/offline/incidentQueue';
+import { toIncidentPhoto } from '../../../src/offline/pickedPhoto';
+import { IncidentSeverity, IncidentSeverityLabels, type IncidentReportDto } from '../../../src/types/incidents';
 import { colors } from '../../../src/theme/colors';
 
 const SEVERITIES: IncidentSeverity[] = [
@@ -21,12 +22,6 @@ const SEVERITIES: IncidentSeverity[] = [
 // gets to see it, so it has to be acceptable from the start.
 const MAX_LENGTH = { title: 200, location: 200, description: 2000 };
 
-interface PickedPhoto {
-  uri: string;
-  name: string;
-  type: string;
-}
-
 export default function CreateIncidentScreen() {
   const queryClient = useQueryClient();
   const { queueIncident } = useIncidentSync();
@@ -34,13 +29,32 @@ export default function CreateIncidentScreen() {
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [severity, setSeverity] = useState<IncidentSeverity>(IncidentSeverity.Low);
-  const [photo, setPhoto] = useState<PickedPhoto | null>(null);
+  const [photo, setPhoto] = useState<IncidentPhoto | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // When Submit was first pressed. It stays the same if it has to be pressed again after an error, so
   // that the server can tell it's the same report in case the first one did arrive.
   const occurredAtUtc = useRef<string | null>(null);
+  // The answer can come when this screen has been left, and even when someone else has signed in. Then it
+  // mustn't close or show anything.
+  const isOpen = useRef(false);
+  useEffect(() => {
+    isOpen.current = true;
+    return () => {
+      isOpen.current = false;
+    };
+  }, []);
   const isComplete = [title, location, description].every((text) => text.trim());
+
+  function attachPicked(result: ImagePicker.ImagePickerResult) {
+    if (result.canceled || result.assets.length === 0) return;
+    const picked = toIncidentPhoto(result.assets[0]);
+    if (picked) {
+      setPhoto(picked);
+    } else {
+      Alert.alert("This photo can't be attached", 'Only JPEG and PNG photos of up to 10 MB can be sent. Please choose or take another one.');
+    }
+  }
 
   async function takePhoto() {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -48,10 +62,7 @@ export default function CreateIncidentScreen() {
       Alert.alert('Camera permission is required to attach a photo.');
       return;
     }
-    const result = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.6 });
-    if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    setPhoto({ uri: asset.uri, name: asset.fileName ?? `incident-${Date.now()}.jpg`, type: asset.mimeType ?? 'image/jpeg' });
+    attachPicked(await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.6 }));
   }
 
   async function choosePhoto() {
@@ -60,10 +71,14 @@ export default function CreateIncidentScreen() {
       Alert.alert('Photo library permission is required to attach a photo.');
       return;
     }
-    const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.6 });
-    if (result.canceled || result.assets.length === 0) return;
-    const asset = result.assets[0];
-    setPhoto({ uri: asset.uri, name: asset.fileName ?? `incident-${Date.now()}.jpg`, type: asset.mimeType ?? 'image/jpeg' });
+    attachPicked(
+      await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        quality: 0.6,
+        // Otherwise an iPhone hands over its photos as HEIC, which the server doesn't accept.
+        preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
+      }),
+    );
   }
 
   async function handleSubmit() {
@@ -80,21 +95,36 @@ export default function CreateIncidentScreen() {
     try {
       const created = await submitIncidentReport(request);
       if (photo) {
-        try {
-          await uploadIncidentPhoto(created.id, photo);
-        } catch {
-          // The report itself is safely on the server - a failed photo upload just means no
-          // photo attached, not a lost report, so it's not worth blocking on.
-        }
+        // Sent from the queue, so that it's sent again if that fails.
+        await queueIncident(request, photo, created.id).catch(() => {
+          if (!isOpen.current) return;
+          Alert.alert(
+            'Photo not attached',
+            "Your report was sent, but this phone couldn't save its photo. You can add one in the web portal.",
+          );
+        });
       }
-      await queryClient.invalidateQueries({ queryKey: ['incidents', 'mine'] });
-      router.back();
+      if (isOpen.current) {
+        // Shows it in the list right away. Loading that again can take a while on a slow connection.
+        queryClient.setQueryData<IncidentReportDto[]>(['incidents', 'mine'], (reports) =>
+          reports && [created, ...reports.filter((report) => report.id !== created.id)],
+        );
+        router.back();
+      }
+      void queryClient.invalidateQueries({ queryKey: ['incidents', 'mine'] });
     } catch (err) {
-      if (isNetworkError(err)) {
+      // Nobody would see the error if this screen has been left, so the report is kept then too.
+      if (isNetworkError(err) || !isOpen.current) {
         // No connectivity - this is the whole point of the offline flow: a site worker
         // underground or otherwise out of signal can still file a report right now and trust
         // it'll reach the server once a connection comes back, instead of losing it.
-        await queueIncident(request, photo);
+        try {
+          await queueIncident(request, photo);
+        } catch {
+          setError("There is no connection, and this phone couldn't save the report. It may be out of storage space.");
+          return;
+        }
+        if (!isOpen.current) return;
         Alert.alert(
           'Saved offline',
           "No connection right now — this report will be sent automatically once you're back online with the app open.",
