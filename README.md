@@ -173,7 +173,7 @@ Free-tier caveats — fine for testing, revisit before treating this as a real d
 All sidebar modules are implemented end-to-end (backend + frontend): Dashboard, Work Shift, Leave Management, Incidents & Near Miss, Policies & Documents, Medical, Training & Certifications, PPE Management, Legal Appointments, Performance (KPI), My Certificates, Reports & Analytics, Settings.
 
 - **Work Shift**'s "Post a schedule" is a document upload (HR posts a title + attaches the roster as a PDF/image for everyone to view/download), not an in-app roster builder.
-- **Incidents**: a report that is sent again because the reply to it got lost is recognised, not added twice. Two reports count as the same one if the reporter, title, description, severity, location and time are all equal.
+- **Incidents**: a report that is sent again because the reply to it got lost is recognised, not added twice. Two reports count as the same one if the reporter, title, description, severity, location and time are all equal. The same goes for a file attached to a report, such as a photo: it is only added again if the sender, file name, type or content is different.
 
 Known simplifications:
 - Work Shift / Leave approvals surface a Line Manager's direct reports first (via `Employee.ManagerId`, set at registration or reassigned by HR in the Settings > Employee directory), but any Line Manager can still see and approve any pending request site-wide as a fallback — there is no hard restriction to direct reports only.

@@ -3,6 +3,7 @@ using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Attachments;
 using AcmeHR.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Xunit;
 
@@ -164,5 +165,125 @@ public class AttachmentServiceTests
         Assert.True(downloaded.Succeeded);
         Assert.Equal([9, 8, 7, 6], downloaded.Value!.Content);
         Assert.Equal("doc.pdf", downloaded.Value.FileName);
+    }
+
+    private static UploadAttachmentRequest Photo() =>
+        new("handrail.jpg", "image/jpeg", [0xFF, 0xD8, 0xFF, 1]);
+
+    private static IncidentReport AddIncident(ApplicationDbContext dbContext, Guid reporterId)
+    {
+        var incident = new IncidentReport
+        {
+            Id = Guid.NewGuid(), EmployeeId = reporterId, Title = "Loose handrail", Description = "...",
+            Severity = IncidentSeverity.Low, Location = "Shaft 1", OccurredAtUtc = DateTime.UtcNow,
+        };
+        dbContext.IncidentReports.Add(incident);
+        dbContext.SaveChanges();
+        return incident;
+    }
+
+    [Fact]
+    public async Task Upload_TheSameIncidentPhotoAgain_ReturnsTheFirstOne()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+        var incident = AddIncident(dbContext, reporter.Id);
+        var service = CreateService(dbContext);
+
+        var first = await service.UploadAsync(AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, Photo());
+        var again = await service.UploadAsync(AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, Photo());
+
+        Assert.True(again.Succeeded);
+        Assert.Equal(first.Value, again.Value);
+        Assert.Single(dbContext.Attachments);
+        var downloaded = await service.DownloadAsync(again.Value!.Id, reporter.Id);
+        Assert.Equal(Photo().Content, downloaded.Value!.Content);
+    }
+
+    [Fact]
+    public async Task Upload_IncidentPhotosThatDifferInAnyWay_AreAllKept()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var incident = AddIncident(dbContext, reporter.Id);
+        var otherIncident = AddIncident(dbContext, reporter.Id);
+        var service = CreateService(dbContext);
+        var photo = Photo();
+
+        await UploadAsync(incident, reporter, photo);
+        await UploadAsync(otherIncident, reporter, photo);
+        await UploadAsync(incident, safetyOfficer, photo);
+        await UploadAsync(incident, reporter, photo with { FileName = "handrail-2.jpg" });
+        await UploadAsync(incident, reporter, photo with { ContentType = "image/png" });
+        await UploadAsync(incident, reporter, photo with { Content = [0xFF, 0xD8, 0xFF, 2] });
+
+        Assert.Equal(6, dbContext.Attachments.Count());
+
+        async Task UploadAsync(IncidentReport to, Employee by, UploadAttachmentRequest file) =>
+            Assert.True((await service.UploadAsync(AttachmentEntityType.IncidentReport, to.Id, by.Id, file)).Succeeded);
+    }
+
+    [Fact]
+    public async Task Upload_TheSameIncidentPhotoTwiceAtTheSameMoment_KeepsOne()
+    {
+        var databaseName = Guid.NewGuid().ToString();
+        ApplicationDbContext Open(params WhenSaving[] interceptors) =>
+            new(new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseInMemoryDatabase(databaseName)
+                .AddInterceptors(interceptors)
+                .Options);
+        using var setup = Open();
+        var reporter = setup.AddEmployee(EmployeeRole.Employee);
+        var incident = AddIncident(setup, reporter.Id);
+        AttachmentDto? saved = null;
+        // Both find no earlier photo. The other one is then saved first, so the database refuses this one.
+        var otherIsFirst = new WhenSaving(async () =>
+        {
+            using var other = Open();
+            saved = (await CreateService(other).UploadAsync(
+                AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, Photo())).Value;
+            throw new DbUpdateException("duplicate key value violates unique constraint \"PK_Attachments\"");
+        });
+
+        using var dbContext = Open(otherIsFirst);
+        var result = await CreateService(dbContext).UploadAsync(
+            AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, Photo());
+
+        Assert.True(result.Succeeded);
+        Assert.Equal(saved, result.Value);
+        Assert.Single(setup.Attachments);
+    }
+
+    [Fact]
+    public async Task Upload_WhenAnIncidentPhotoCannotBeSaved_Fails()
+    {
+        using var dbContext = new ApplicationDbContext(new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(new WhenSaving(() => throw new DbUpdateException("The database is read-only.")))
+            .Options);
+        var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+        var incident = AddIncident(dbContext, reporter.Id);
+
+        // The phone deletes its copy as soon as it hears that the photo was saved.
+        await Assert.ThrowsAsync<DbUpdateException>(() => CreateService(dbContext).UploadAsync(
+            AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, Photo()));
+    }
+
+    [Fact]
+    public async Task Upload_TheSameFileAgainToAnotherKindOfRecord_KeepsBoth()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var policy = new Policy { Id = Guid.NewGuid(), Title = "Safety Rules", Content = "...", PublishedByEmployeeId = hr.Id };
+        dbContext.Policies.Add(policy);
+        dbContext.SaveChanges();
+        var service = CreateService(dbContext);
+
+        // For example to go back to an earlier version, which then has to be the newest one again.
+        await service.UploadAsync(AttachmentEntityType.Policy, policy.Id, hr.Id, ValidPdf());
+        await service.UploadAsync(AttachmentEntityType.Policy, policy.Id, hr.Id, ValidPdf());
+
+        Assert.Equal(2, dbContext.Attachments.Count());
     }
 }

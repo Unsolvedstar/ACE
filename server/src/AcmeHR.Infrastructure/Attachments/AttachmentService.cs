@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using AcmeHR.Application.Attachments;
 using AcmeHR.Application.Common;
 using AcmeHR.Domain.Entities;
@@ -54,12 +56,18 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
             return Result<AttachmentDto>.Failure("You are not authorized to attach files to this record.");
         }
 
+        var id = IdFor(entityType, entityId, uploaderEmployeeId, request);
+        if (await dbContext.Attachments.FindAsync([id], cancellationToken) is { } earlierAttachment)
+        {
+            return Result<AttachmentDto>.Success(ToDto(earlierAttachment, uploader.FullName));
+        }
+
         var storedFileName = $"{Guid.NewGuid()}{Path.GetExtension(request.FileName)}";
         await fileStorage.SaveAsync(storedFileName, request.Content, request.ContentType, cancellationToken);
 
         var attachment = new Attachment
         {
-            Id = Guid.NewGuid(),
+            Id = id,
             EntityType = entityType,
             EntityId = entityId,
             FileName = request.FileName,
@@ -70,9 +78,41 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
         };
 
         dbContext.Attachments.Add(attachment);
-        await dbContext.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // The same photo may have arrived twice at the same moment. The database keeps only the
+            // first one, since they share an id.
+            dbContext.ChangeTracker.Clear();
+            if (await dbContext.Attachments.FindAsync([id], cancellationToken) is { } otherAttachment)
+            {
+                return Result<AttachmentDto>.Success(ToDto(otherAttachment, uploader.FullName));
+            }
+
+            throw;
+        }
 
         return Result<AttachmentDto>.Success(ToDto(attachment, uploader.FullName));
+    }
+
+    // If the reply gets lost, the mobile app can't tell that an incident's photo did arrive, so it sends
+    // it again. The same photo gets the same id, so it isn't added twice. On other records, attaching the
+    // same file again can be deliberate, for example to go back to an earlier version, so both are kept.
+    private static Guid IdFor(
+        AttachmentEntityType entityType, Guid entityId, Guid uploaderEmployeeId, UploadAttachmentRequest request)
+    {
+        if (entityType != AttachmentEntityType.IncidentReport)
+        {
+            return Guid.NewGuid();
+        }
+
+        var contentHash = SHA256.HashData(request.Content);
+        var details = new { entityId, uploaderEmployeeId, request.FileName, request.ContentType, contentHash };
+        return new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(details)).AsSpan(0, 16));
     }
 
     public async Task<Result<IReadOnlyList<AttachmentDto>>> GetForEntityAsync(
