@@ -24,4 +24,9 @@
     <ProjectReference Include="..\..\src\AcmeHR.Api\AcmeHR.Api.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- For UploadLimitTests. -->
+    <None Include="..\..\..\client\nginx.conf" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>
