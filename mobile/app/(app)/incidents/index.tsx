@@ -3,7 +3,7 @@ import { router, Stack } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { getMyIncidentReports } from '../../../src/api/incidents';
 import { extractErrorMessage } from '../../../src/api/client';
-import { useIncidentSync } from '../../../src/offline/useIncidentSync';
+import { useIncidentSync } from '../../../src/offline/IncidentSyncContext';
 import { IncidentSeverityLabels, IncidentStatusLabels, type IncidentReportDto } from '../../../src/types/incidents';
 import { colors } from '../../../src/theme/colors';
 
@@ -16,7 +16,8 @@ export default function IncidentListScreen() {
     queryKey: ['incidents', 'mine'],
     queryFn: getMyIncidentReports,
   });
-  const { queue, isSyncing, flush } = useIncidentSync();
+  const { queue, othersQueue, isSyncing, flush } = useIncidentSync();
+  const otherReporters = [...new Set(othersQueue.map((q) => q.reportedBy?.fullName))];
 
   const rows: Row[] = [
     ...queue.map((q) => ({
@@ -52,6 +53,13 @@ export default function IncidentListScreen() {
             </Text>
           )}
         </Pressable>
+      )}
+
+      {otherReporters.length > 0 && (
+        <Text style={styles.othersNote}>
+          This phone also holds unsent reports by {otherReporters.join(', ')}. They will be sent when that person signs in
+          here.
+        </Text>
       )}
 
       {error ? <Text style={styles.error}>{extractErrorMessage(error)}</Text> : null}
@@ -111,6 +119,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   syncBannerText: { color: colors.ink900, fontWeight: '600', fontSize: 13 },
+  othersNote: { color: '#777', fontSize: 13, paddingHorizontal: 16, paddingTop: 12 },
   card: {
     backgroundColor: colors.card,
     marginHorizontal: 16,

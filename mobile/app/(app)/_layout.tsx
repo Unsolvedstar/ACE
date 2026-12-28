@@ -1,5 +1,6 @@
 import { Redirect, Stack } from 'expo-router';
 import { useAuth } from '../../src/auth/AuthContext';
+import { IncidentSyncProvider } from '../../src/offline/IncidentSyncContext';
 
 export default function AppLayout() {
   const { session, isLoading } = useAuth();
@@ -12,5 +13,9 @@ export default function AppLayout() {
     return <Redirect href="/login" />;
   }
 
-  return <Stack screenOptions={{ headerShown: true }} />;
+  return (
+    <IncidentSyncProvider session={session}>
+      <Stack screenOptions={{ headerShown: true }} />
+    </IncidentSyncProvider>
+  );
 }

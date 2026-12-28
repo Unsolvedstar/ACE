@@ -4,9 +4,23 @@ import type { SubmitIncidentReportRequest } from "../types/incidents";
 
 const QUEUE_STORAGE_KEY = "acmehr.incidentQueue";
 
+export interface IncidentPhoto {
+  uri: string;
+  name: string;
+  type: string;
+}
+
+export interface IncidentReporter {
+  employeeId: string;
+  fullName: string;
+}
+
 export interface QueuedIncidentReport {
   localId: string;
   request: SubmitIncidentReportRequest;
+  // The server files a report under whoever is signed in when it arrives, and phones get shared, so
+  // it may only be sent for this person. Missing on reports queued before this was recorded.
+  reportedBy?: IncidentReporter;
   // A persistent copy under the app's own document directory, not the picker's original
   // (transient) uri - see enqueueIncident for why.
   photoUri: string | null;
@@ -14,6 +28,8 @@ export interface QueuedIncidentReport {
   photoType: string | null;
   queuedAtUtc: string;
   lastError: string | null;
+  // The server answered and turned the report down, so sending it again soon won't help.
+  wasRefused?: boolean;
 }
 
 async function readQueue(): Promise<QueuedIncidentReport[]> {
@@ -25,16 +41,28 @@ async function writeQueue(queue: QueuedIncidentReport[]): Promise<void> {
   await AsyncStorage.setItem(QUEUE_STORAGE_KEY, JSON.stringify(queue));
 }
 
+// Every change rewrites the whole queue, so they are made one at a time. Two at once would undo each
+// other, and a report that was only just saved could be lost.
+let lastChange: Promise<void> = Promise.resolve();
+
+function changeQueue(change: (queue: QueuedIncidentReport[]) => QueuedIncidentReport[]): Promise<void> {
+  const result = lastChange.then(async () => writeQueue(change(await readQueue())));
+  // The caller hears about a failure; the next change goes ahead regardless.
+  lastChange = result.catch(() => {});
+  return result;
+}
+
 export async function getQueuedIncidents(): Promise<QueuedIncidentReport[]> {
   return readQueue();
 }
 
 export async function enqueueIncident(
   request: SubmitIncidentReportRequest,
-  photo: { uri: string; name: string; type: string } | null,
+  photo: IncidentPhoto | null,
+  reportedBy: IncidentReporter,
 ): Promise<QueuedIncidentReport> {
   const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  let persistedPhoto: { uri: string; name: string; type: string } | null = null;
+  let persistedPhoto: IncidentPhoto | null = null;
 
   if (photo) {
     try {
@@ -55,6 +83,7 @@ export async function enqueueIncident(
   const item: QueuedIncidentReport = {
     localId,
     request,
+    reportedBy,
     photoUri: persistedPhoto?.uri ?? null,
     photoName: persistedPhoto?.name ?? null,
     photoType: persistedPhoto?.type ?? null,
@@ -62,27 +91,27 @@ export async function enqueueIncident(
     lastError: null,
   };
 
-  const queue = await readQueue();
-  queue.push(item);
-  await writeQueue(queue);
+  await changeQueue((queue) => [...queue, item]);
   return item;
 }
 
 export async function removeQueuedIncident(localId: string): Promise<void> {
-  const queue = await readQueue();
-  const item = queue.find((q) => q.localId === localId);
-  if (item?.photoUri) {
-    try {
-      const file = new File(item.photoUri);
-      if (file.exists) file.delete();
-    } catch {
-      // Best-effort cleanup only - a leftover cached photo file isn't worth failing over.
+  await changeQueue((queue) => {
+    const item = queue.find((q) => q.localId === localId);
+    if (item?.photoUri) {
+      try {
+        const file = new File(item.photoUri);
+        if (file.exists) file.delete();
+      } catch {
+        // Best-effort cleanup only - a leftover cached photo file isn't worth failing over.
+      }
     }
-  }
-  await writeQueue(queue.filter((q) => q.localId !== localId));
+    return queue.filter((q) => q.localId !== localId);
+  });
 }
 
-export async function markQueuedIncidentError(localId: string, message: string): Promise<void> {
-  const queue = await readQueue();
-  await writeQueue(queue.map((q) => (q.localId === localId ? { ...q, lastError: message } : q)));
+export async function markQueuedIncidentError(localId: string, message: string, wasRefused: boolean): Promise<void> {
+  await changeQueue((queue) =>
+    queue.map((q) => (q.localId === localId ? { ...q, lastError: message, wasRefused } : q)),
+  );
 }

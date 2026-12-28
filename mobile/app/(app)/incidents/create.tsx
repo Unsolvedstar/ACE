@@ -6,7 +6,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { uploadIncidentPhoto } from '../../../src/api/attachments';
 import { extractErrorMessage, isNetworkError } from '../../../src/api/client';
 import { submitIncidentReport } from '../../../src/api/incidents';
-import { enqueueIncident } from '../../../src/offline/incidentQueue';
+import { useIncidentSync } from '../../../src/offline/IncidentSyncContext';
 import { IncidentSeverity, IncidentSeverityLabels } from '../../../src/types/incidents';
 import { colors } from '../../../src/theme/colors';
 
@@ -17,6 +17,10 @@ const SEVERITIES: IncidentSeverity[] = [
   IncidentSeverity.Critical,
 ];
 
+// The server's own limits. A report that was saved offline can't be corrected any more when the server
+// gets to see it, so it has to be acceptable from the start.
+const MAX_LENGTH = { title: 200, location: 200, description: 2000 };
+
 interface PickedPhoto {
   uri: string;
   name: string;
@@ -25,6 +29,7 @@ interface PickedPhoto {
 
 export default function CreateIncidentScreen() {
   const queryClient = useQueryClient();
+  const { queueIncident } = useIncidentSync();
   const [title, setTitle] = useState('');
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
@@ -32,6 +37,7 @@ export default function CreateIncidentScreen() {
   const [photo, setPhoto] = useState<PickedPhoto | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const isComplete = [title, location, description].every((text) => text.trim());
 
   async function takePhoto() {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -58,7 +64,7 @@ export default function CreateIncidentScreen() {
   }
 
   async function handleSubmit() {
-    if (!title || !location || !description) {
+    if (!isComplete) {
       setError('Please fill in all fields.');
       return;
     }
@@ -84,8 +90,11 @@ export default function CreateIncidentScreen() {
         // No connectivity - this is the whole point of the offline flow: a site worker
         // underground or otherwise out of signal can still file a report right now and trust
         // it'll reach the server once a connection comes back, instead of losing it.
-        await enqueueIncident(request, photo);
-        Alert.alert('Saved offline', "No connection right now — this report will sync automatically once you're back online.");
+        await queueIncident(request, photo);
+        Alert.alert(
+          'Saved offline',
+          "No connection right now — this report will be sent automatically once you're back online with the app open.",
+        );
         router.back();
       } else {
         setError(extractErrorMessage(err));
@@ -98,7 +107,13 @@ export default function CreateIncidentScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.label}>Title</Text>
-      <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="e.g. Loose handrail" />
+      <TextInput
+        style={styles.input}
+        value={title}
+        onChangeText={setTitle}
+        maxLength={MAX_LENGTH.title}
+        placeholder="e.g. Loose handrail"
+      />
 
       <Text style={styles.label}>Severity</Text>
       <View style={styles.severityRow}>
@@ -116,13 +131,20 @@ export default function CreateIncidentScreen() {
       </View>
 
       <Text style={styles.label}>Location</Text>
-      <TextInput style={styles.input} value={location} onChangeText={setLocation} placeholder="e.g. Crusher house" />
+      <TextInput
+        style={styles.input}
+        value={location}
+        onChangeText={setLocation}
+        maxLength={MAX_LENGTH.location}
+        placeholder="e.g. Crusher house"
+      />
 
       <Text style={styles.label}>Description</Text>
       <TextInput
         style={[styles.input, styles.multiline]}
         value={description}
         onChangeText={setDescription}
+        maxLength={MAX_LENGTH.description}
         multiline
         placeholder="What happened?"
       />
@@ -149,8 +171,8 @@ export default function CreateIncidentScreen() {
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <Pressable
-        style={[styles.button, (!title || !location || !description || isSubmitting) && styles.buttonDisabled]}
-        disabled={!title || !location || !description || isSubmitting}
+        style={[styles.button, (!isComplete || isSubmitting) && styles.buttonDisabled]}
+        disabled={!isComplete || isSubmitting}
         onPress={() => void handleSubmit()}
       >
         {isSubmitting ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Submit Report</Text>}
