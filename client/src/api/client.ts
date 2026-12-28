@@ -24,6 +24,10 @@ apiClient.interceptors.request.use((config) => {
 // moment share it: the server accepts a refresh token only once, so a second renewal would fail.
 let renewal: Promise<boolean> | null = null;
 
+// Everything that needs the new tokens waits for the renewal, so it can't be left to wait for a
+// connection that has died without saying so.
+const RENEWAL_TIMEOUT_MS = 15_000;
+
 function renewSession(): Promise<boolean> {
   renewal ??= requestNewTokens().finally(() => {
     renewal = null;
@@ -31,21 +35,35 @@ function renewSession(): Promise<boolean> {
   return renewal;
 }
 
-// False means the session is over and the user has to sign in again.
+// False means the session is over and the user has to sign in again. If the server couldn't be reached
+// or was too busy, the session isn't over: this throws, and the request fails as it does when offline.
 async function requestNewTokens(): Promise<boolean> {
   const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
   if (refreshToken) {
     try {
-      const { data } = await axios.post(`${apiClient.defaults.baseURL}/auth/refresh`, { refreshToken });
+      const { data } = await axios.post(
+        `${apiClient.defaults.baseURL}/auth/refresh`,
+        { refreshToken },
+        { timeout: RENEWAL_TIMEOUT_MS },
+      );
       localStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
       localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
       return true;
-    } catch {
-      // Handled below, the same as having no refresh token at all.
+    } catch (error) {
+      if (isTemporaryFailure(error)) throw error;
+      // The server refused. Handled below, the same as having no refresh token at all.
     }
   }
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   return false;
+}
+
+// True if there was no answer, or only word that the server is busy or down, so that the same request
+// may well work later.
+function isTemporaryFailure(error: unknown): boolean {
+  if (!axios.isAxiosError(error)) return false;
+  const status = error.response?.status;
+  return status === undefined || status === 408 || status === 429 || status >= 500;
 }
 
 apiClient.interceptors.response.use(

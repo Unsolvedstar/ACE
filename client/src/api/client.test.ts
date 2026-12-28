@@ -7,6 +7,8 @@ class FakeServer {
   validToken = "token-1";
   validRefreshToken = "refresh-1";
   sessionIsOver = false;
+  renewalTrouble: "connection drops" | 408 | 429 | 503 | null = null;
+  renewalTimeLimit: number | undefined;
   refreshes = 0;
   attempts = 0;
   received: { method?: string; url?: string; body: unknown }[] = [];
@@ -17,6 +19,13 @@ class FakeServer {
 
     if (config.url?.endsWith("/auth/refresh")) {
       this.refreshes++;
+      this.renewalTimeLimit = config.timeout;
+      if (this.renewalTrouble === "connection drops") {
+        throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      }
+      if (this.renewalTrouble) {
+        return this.reject(config, this.renewalTrouble);
+      }
       if (this.sessionIsOver || JSON.parse(config.data).refreshToken !== this.validRefreshToken) {
         return this.reject(config);
       }
@@ -37,9 +46,9 @@ class FakeServer {
     return { data, status: 200, statusText: "OK", headers: {}, config };
   }
 
-  private reject(config: InternalAxiosRequestConfig): never {
-    const response = { data: {}, status: 401, statusText: "Unauthorized", headers: {}, config };
-    throw new AxiosError("Request failed with status code 401", AxiosError.ERR_BAD_REQUEST, config, null, response);
+  private reject(config: InternalAxiosRequestConfig, status = 401): never {
+    const response = { data: {}, status, statusText: "", headers: {}, config };
+    throw new AxiosError(`Request failed with status code ${status}`, AxiosError.ERR_BAD_REQUEST, config, null, response);
   }
 }
 
@@ -105,6 +114,36 @@ describe("apiClient when the access token has expired", () => {
     expect(server.attempts).toBe(2); // Once each: there is no point in sending them again.
     expect(server.refreshes).toBe(1);
     expect(onSessionExpired).toHaveBeenCalledTimes(1);
+  });
+
+  it("counts a connection that drops during the renewal as being offline, not as the end of the session", async () => {
+    server.renewalTrouble = "connection drops";
+
+    const error = await apiClient.post("/incidents", { title: "Fall of ground" }).catch((reason: unknown) => reason);
+
+    // No response is what tells callers that they are offline.
+    expect(error).toMatchObject({ code: AxiosError.ERR_NETWORK });
+    expect(error).not.toHaveProperty("response");
+    expect(onSessionExpired).not.toHaveBeenCalled();
+    expect(localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY)).toBe("refresh-1");
+
+    server.renewalTrouble = null;
+    await apiClient.post("/incidents", { title: "Fall of ground" });
+    expect(server.received).toHaveLength(1);
+  });
+
+  it.each([408, 429, 503] as const)("doesn't end the session when the server is too busy to renew it (%s)", async (status) => {
+    server.renewalTrouble = status;
+
+    await expect(apiClient.get("/policies")).rejects.toMatchObject({ response: { status } });
+
+    expect(onSessionExpired).not.toHaveBeenCalled();
+  });
+
+  it("doesn't wait forever for a renewal that gets no answer", async () => {
+    await apiClient.get("/policies");
+
+    expect(server.renewalTimeLimit).toBeGreaterThan(0);
   });
 
   it("ends the session without asking the server if there is nothing to renew it with", async () => {
