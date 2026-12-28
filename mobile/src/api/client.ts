@@ -99,10 +99,10 @@ apiClient.interceptors.response.use(
   },
 );
 
-// True only when the request never reached the server at all (no connectivity, DNS failure,
-// timeout, ...) - axios sets `error.response` whenever the server actually responded, even
-// with an error status, so its absence is what actually distinguishes "offline" from "the
-// server rejected this".
+// True when no answer came back at all (no connectivity, DNS failure, timeout, ...) - axios sets
+// `error.response` whenever the server actually responded, even with an error status, so its
+// absence is what actually distinguishes "offline" from "the server rejected this". The request
+// may still have reached the server, if it was only the answer that got lost.
 export function isNetworkError(error: unknown): boolean {
   return axios.isAxiosError(error) && !error.response;
 }

@@ -24,6 +24,13 @@ public class NotificationService(ApplicationDbContext dbContext) : INotification
     public async Task CreateForManyAsync(
         IEnumerable<Guid> recipientEmployeeIds, string message, string? link, CancellationToken cancellationToken = default)
     {
+        AddForMany(recipientEmployeeIds, message, link);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    public void AddForMany(IEnumerable<Guid> recipientEmployeeIds, string message, string? link)
+    {
         var now = DateTime.UtcNow;
         dbContext.Notifications.AddRange(recipientEmployeeIds.Select(id => new Notification
         {
@@ -33,8 +40,6 @@ public class NotificationService(ApplicationDbContext dbContext) : INotification
             Link = link,
             CreatedAtUtc = now,
         }));
-
-        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<NotificationDto>> GetMineAsync(Guid employeeId, CancellationToken cancellationToken = default)

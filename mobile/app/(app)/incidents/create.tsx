@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
@@ -37,6 +37,9 @@ export default function CreateIncidentScreen() {
   const [photo, setPhoto] = useState<PickedPhoto | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // When Submit was first pressed. It stays the same if it has to be pressed again after an error, so
+  // that the server can tell it's the same report in case the first one did arrive.
+  const occurredAtUtc = useRef<string | null>(null);
   const isComplete = [title, location, description].every((text) => text.trim());
 
   async function takePhoto() {
@@ -71,7 +74,8 @@ export default function CreateIncidentScreen() {
     setError(null);
     setIsSubmitting(true);
 
-    const request = { title, description, severity, location, occurredAtUtc: new Date().toISOString() };
+    occurredAtUtc.current ??= new Date().toISOString();
+    const request = { title, description, severity, location, occurredAtUtc: occurredAtUtc.current };
 
     try {
       const created = await submitIncidentReport(request);

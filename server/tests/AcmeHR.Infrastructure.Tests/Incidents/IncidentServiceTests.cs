@@ -1,9 +1,10 @@
 using AcmeHR.Application.Incidents;
-using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Incidents;
 using AcmeHR.Infrastructure.Notifications;
-using Moq;
+using AcmeHR.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Xunit;
 
 namespace AcmeHR.Infrastructure.Tests.Incidents;
@@ -138,21 +139,162 @@ public class IncidentServiceTests
         });
     }
 
+    // Runs something at the moment that changes are about to be saved.
+    private sealed class WhenSaving(Func<Task> action) : SaveChangesInterceptor
+    {
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            await action();
+            return result;
+        }
+    }
+
+    // A reporter and the three people who hear about a serious incident, in a database that can be
+    // opened more than once, as it is by separate requests.
+    private sealed class IncidentScene
+    {
+        private readonly string _databaseName = Guid.NewGuid().ToString();
+
+        public Guid ReporterId { get; }
+        public IReadOnlyList<Guid> RecipientIds { get; }
+
+        public IncidentScene()
+        {
+            using var dbContext = Open();
+            var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+            var recipients = new[] { EmployeeRole.SafetyOfficer, EmployeeRole.HR, EmployeeRole.LineManager }
+                .Select(role => dbContext.AddEmployee(role)).ToList();
+            reporter.ManagerId = recipients[2].Id;
+            dbContext.SaveChanges();
+
+            ReporterId = reporter.Id;
+            RecipientIds = recipients.Select(e => e.Id).ToList();
+        }
+
+        public ApplicationDbContext Open(params IInterceptor[] interceptors) =>
+            new(new DbContextOptionsBuilder<ApplicationDbContext>()
+                .UseInMemoryDatabase(_databaseName)
+                .AddInterceptors(interceptors)
+                .Options);
+
+        public async Task AssertReportedAndAlertedOnceAsync()
+        {
+            using var dbContext = Open();
+            Assert.Single(dbContext.IncidentReports);
+            foreach (var recipientId in RecipientIds)
+            {
+                Assert.Single(await new NotificationService(dbContext).GetMineAsync(recipientId));
+            }
+        }
+    }
+
+    private static IncidentService ServiceFor(ApplicationDbContext dbContext) =>
+        new(dbContext, new NotificationService(dbContext));
+
     [Fact]
-    public async Task Submit_AlertsAreNotTiedToTheReportersConnection()
+    public async Task Submit_TheSameReportAgain_ReturnsTheFirstOneAsItNowStands()
+    {
+        var scene = new IncidentScene();
+        var request = ValidRequest(IncidentSeverity.Critical);
+        using var dbContext = scene.Open();
+        var service = ServiceFor(dbContext);
+
+        var first = await service.SubmitAsync(scene.ReporterId, request);
+        await scene.AssertReportedAndAlertedOnceAsync();
+        await service.UpdateStatusAsync(first.Value!.Id, scene.RecipientIds[0],
+            new UpdateIncidentStatusRequest(IncidentStatus.UnderInvestigation, "On my way."));
+
+        var again = await service.SubmitAsync(scene.ReporterId, request);
+
+        Assert.True(again.Succeeded);
+        Assert.Equal(first.Value.Id, again.Value!.Id);
+        Assert.Equal(IncidentStatus.UnderInvestigation, again.Value.Status);
+        Assert.Equal("On my way.", Assert.Single(again.Value.ReviewHistory).Notes);
+        await scene.AssertReportedAndAlertedOnceAsync();
+    }
+
+    [Fact]
+    public async Task Submit_ReportsThatDifferInAnyWay_AreAllKept()
     {
         using var dbContext = TestDbContextFactory.Create();
         var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
-        dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
-        var notifications = new Mock<INotificationService>();
-        var service = new IncidentService(dbContext, notifications.Object);
-        using var request = new CancellationTokenSource();
+        var colleague = dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = ServiceFor(dbContext);
+        var report = ValidRequest();
 
-        await service.SubmitAsync(reporter.Id, ValidRequest(IncidentSeverity.Critical), request.Token);
+        await service.SubmitAsync(reporter.Id, report);
+        await service.SubmitAsync(colleague.Id, report);
+        await service.SubmitAsync(reporter.Id, report with { Title = "Conveyor jam again" });
+        await service.SubmitAsync(reporter.Id, report with { Description = "Hand caught in the guard!" });
+        await service.SubmitAsync(reporter.Id, report with { Severity = IncidentSeverity.High });
+        await service.SubmitAsync(reporter.Id, report with { Location = "Shaft 4" });
+        await service.SubmitAsync(reporter.Id, report with { OccurredAtUtc = report.OccurredAtUtc.AddMinutes(1) });
 
-        notifications.Verify(n => n.CreateForManyAsync(
-            It.IsAny<IEnumerable<Guid>>(), It.IsAny<string>(), It.IsAny<string?>(),
-            It.Is<CancellationToken>(token => !token.CanBeCanceled)), Times.Once);
+        Assert.Equal(7, dbContext.IncidentReports.Count());
+    }
+
+    // There is only one save now. The second and third are here in case it's ever split up again.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task Submit_IfTheServerStopsPartWay_SendingItAgainStillAlertsEveryone(int failingSave)
+    {
+        var scene = new IncidentScene();
+        var request = ValidRequest(IncidentSeverity.Critical);
+        var saves = 0;
+        var serverStops = new WhenSaving(() =>
+            ++saves == failingSave ? throw new DbUpdateException("The server stopped.") : Task.CompletedTask);
+
+        using (var dbContext = scene.Open(serverStops))
+        {
+            var failure = await Record.ExceptionAsync(() => ServiceFor(dbContext).SubmitAsync(scene.ReporterId, request));
+
+            // The phone deletes its copy as soon as it hears that the report was saved.
+            Assert.Equal(saves >= failingSave, failure is not null);
+        }
+
+        using (var dbContext = scene.Open())
+        {
+            Assert.True((await ServiceFor(dbContext).SubmitAsync(scene.ReporterId, request)).Succeeded);
+        }
+
+        await scene.AssertReportedAndAlertedOnceAsync();
+    }
+
+    [Fact]
+    public async Task Submit_TheSameReportTwiceAtTheSameMoment_KeepsOne()
+    {
+        var scene = new IncidentScene();
+        var request = ValidRequest(IncidentSeverity.Critical);
+        IncidentReportDto? saved = null;
+        // Both find no earlier report. The other one is then saved first, so the database refuses this one.
+        var otherIsFirst = new WhenSaving(async () =>
+        {
+            using var other = scene.Open();
+            saved = (await ServiceFor(other).SubmitAsync(scene.ReporterId, request)).Value;
+            throw new DbUpdateException("duplicate key value violates unique constraint \"PK_IncidentReports\"");
+        });
+
+        using var dbContext = scene.Open(otherIsFirst);
+        var result = await ServiceFor(dbContext).SubmitAsync(scene.ReporterId, request);
+
+        Assert.True(result.Succeeded);
+        Assert.Equal((saved!.Id, saved.CreatedAtUtc), (result.Value!.Id, result.Value.CreatedAtUtc));
+        await scene.AssertReportedAndAlertedOnceAsync();
+    }
+
+    [Fact]
+    public async Task Submit_WhenTheReporterLosesSignal_StillSavesTheReportAndItsAlerts()
+    {
+        var scene = new IncidentScene();
+        using var connection = new CancellationTokenSource();
+        using var dbContext = scene.Open(new WhenSaving(connection.CancelAsync));
+
+        await ServiceFor(dbContext).SubmitAsync(scene.ReporterId, ValidRequest(IncidentSeverity.Critical), connection.Token);
+
+        await scene.AssertReportedAndAlertedOnceAsync();
     }
 
     [Fact]

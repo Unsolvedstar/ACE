@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using AcmeHR.Application.Common;
 using AcmeHR.Application.Incidents;
 using AcmeHR.Application.Notifications;
@@ -22,9 +24,16 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
             return Result<IncidentReportDto>.Failure("Employee profile not found.");
         }
 
+        // If the reply gets lost, the app can't tell that the report did arrive, so it sends it again.
+        var id = IdFor(reporterEmployeeId, request);
+        if (await FindAsync(id, cancellationToken) is { } earlierReport)
+        {
+            return Result<IncidentReportDto>.Success(earlierReport);
+        }
+
         var entity = new IncidentReport
         {
-            Id = Guid.NewGuid(),
+            Id = id,
             EmployeeId = reporterEmployeeId,
             Title = request.Title,
             Description = request.Description,
@@ -34,9 +43,27 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
         };
 
         dbContext.IncidentReports.Add(entity);
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await AddAlertsAsync(entity, reporter, cancellationToken);
 
-        await AlertAboutNewIncidentAsync(entity, reporter);
+        try
+        {
+            // Saves the report and its alerts together, so there is never a report that nobody was
+            // alerted about. This deliberately doesn't take the request's cancellation token: a phone
+            // losing signal while it waits for the reply must not undo a report that did get through.
+            await dbContext.SaveChangesAsync(CancellationToken.None);
+        }
+        catch (DbUpdateException)
+        {
+            // The same report may have arrived twice at the same moment. The database keeps only the
+            // first one, since they share an id.
+            dbContext.ChangeTracker.Clear();
+            if (await FindAsync(id, cancellationToken) is { } otherReport)
+            {
+                return Result<IncidentReportDto>.Success(otherReport);
+            }
+
+            throw;
+        }
 
         return Result<IncidentReportDto>.Success(ToDto(entity, reporter.FullName, []));
     }
@@ -124,10 +151,22 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
         return Result<IncidentReportDto>.Success((await ToDtosAsync([entity], cancellationToken)).Single());
     }
 
-    // The report is already saved by now, so this deliberately doesn't take the request's
-    // cancellation token: a phone losing signal while it waits for the reply must not stop
-    // the alerts for a report that did get through.
-    private async Task AlertAboutNewIncidentAsync(IncidentReport incident, Employee reporter)
+    // The same report always gets the same id, which is how a copy of it is recognised.
+    private static Guid IdFor(Guid reporterEmployeeId, SubmitIncidentReportRequest request) =>
+        new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { reporterEmployeeId, request })).AsSpan(0, 16));
+
+    private async Task<IncidentReportDto?> FindAsync(Guid incidentId, CancellationToken cancellationToken)
+    {
+        var entity = await dbContext.IncidentReports
+            .Include(i => i.Employee)
+            .Include(i => i.ReviewSteps)
+            .FirstOrDefaultAsync(i => i.Id == incidentId, cancellationToken);
+
+        return entity is null ? null : (await ToDtosAsync([entity], cancellationToken)).Single();
+    }
+
+    // Only adds the alerts. They are saved along with the report.
+    private async Task AddAlertsAsync(IncidentReport incident, Employee reporter, CancellationToken cancellationToken)
     {
         var isSerious = incident.Severity is IncidentSeverity.High or IncidentSeverity.Critical;
         var message = Shorten(
@@ -137,18 +176,18 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
             .Where(e => e.IsActive && e.Id != reporter.Id
                 && (e.Role == EmployeeRole.SafetyOfficer || (isSerious && e.Role == EmployeeRole.HR)))
             .Select(e => e.Id)
-            .ToListAsync();
+            .ToListAsync(cancellationToken);
 
-        await notificationService.CreateForManyAsync(reviewerIds, message, "/incidents");
+        notificationService.AddForMany(reviewerIds, message, "/incidents");
 
         // A line manager can't open the review queue, so their alert has no link to follow and has
         // to say everything itself.
         if (isSerious
             && reporter.ManagerId is { } managerId
             && !reviewerIds.Contains(managerId)
-            && await dbContext.Employees.AnyAsync(e => e.Id == managerId && e.IsActive))
+            && await dbContext.Employees.AnyAsync(e => e.Id == managerId && e.IsActive, cancellationToken))
         {
-            await notificationService.CreateAsync(managerId, message, link: null);
+            notificationService.AddForMany([managerId], message, link: null);
         }
     }
 
