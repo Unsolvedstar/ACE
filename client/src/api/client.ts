@@ -20,8 +20,33 @@ apiClient.interceptors.request.use((config) => {
   return config;
 });
 
-let isRefreshing = false;
-let pendingRequests: Array<(accessToken: string | null) => void> = [];
+// The renewal that is under way, if any. Requests that find the access token expired at the same
+// moment share it: the server accepts a refresh token only once, so a second renewal would fail.
+let renewal: Promise<boolean> | null = null;
+
+function renewSession(): Promise<boolean> {
+  renewal ??= requestNewTokens().finally(() => {
+    renewal = null;
+  });
+  return renewal;
+}
+
+// False means the session is over and the user has to sign in again.
+async function requestNewTokens(): Promise<boolean> {
+  const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+  if (refreshToken) {
+    try {
+      const { data } = await axios.post(`${apiClient.defaults.baseURL}/auth/refresh`, { refreshToken });
+      localStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
+      localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
+      return true;
+    } catch {
+      // Handled below, the same as having no refresh token at all.
+    }
+  }
+  window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+  return false;
+}
 
 apiClient.interceptors.response.use(
   (response) => response,
@@ -33,40 +58,14 @@ apiClient.interceptors.response.use(
       return Promise.reject(error);
     }
 
-    const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
-    if (!refreshToken) {
-      window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
+    originalRequest._retry = true;
+
+    if (!(await renewSession())) {
       return Promise.reject(error);
     }
 
-    originalRequest._retry = true;
-
-    if (!isRefreshing) {
-      isRefreshing = true;
-      try {
-        const { data } = await axios.post(`${apiClient.defaults.baseURL}/auth/refresh`, { refreshToken });
-        localStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
-        localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
-        pendingRequests.forEach((resolve) => resolve(data.accessToken));
-      } catch {
-        pendingRequests.forEach((resolve) => resolve(null));
-        window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
-      } finally {
-        pendingRequests = [];
-        isRefreshing = false;
-      }
-    }
-
-    return new Promise((resolve, reject) => {
-      pendingRequests.push((accessToken) => {
-        if (!accessToken) {
-          reject(error);
-          return;
-        }
-        originalRequest.headers.Authorization = `Bearer ${accessToken}`;
-        resolve(apiClient(originalRequest));
-      });
-    });
+    // Sends it again. The request interceptor above puts the new access token on it.
+    return apiClient(originalRequest);
   },
 );
 
