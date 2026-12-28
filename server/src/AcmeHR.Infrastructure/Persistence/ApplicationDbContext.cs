@@ -18,6 +18,7 @@ public class ApplicationDbContext(DbContextOptions<ApplicationDbContext> options
     public DbSet<PostedScheduleDocument> PostedScheduleDocuments => Set<PostedScheduleDocument>();
     public DbSet<LeaveRequest> LeaveRequests => Set<LeaveRequest>();
     public DbSet<IncidentReport> IncidentReports => Set<IncidentReport>();
+    public DbSet<IncidentReviewStep> IncidentReviewSteps => Set<IncidentReviewStep>();
     public DbSet<Policy> Policies => Set<Policy>();
     public DbSet<PolicyAcknowledgment> PolicyAcknowledgments => Set<PolicyAcknowledgment>();
     public DbSet<Certificate> Certificates => Set<Certificate>();

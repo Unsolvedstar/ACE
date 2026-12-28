@@ -226,6 +226,7 @@ export function LegalAppointmentsPage() {
             items={pendingQueue}
             isBusy={isBusy}
             canManage={isSafetyOfficer}
+            currentEmployeeId={session?.employeeId}
             onApprove={handleApprove}
             onReject={handleReject}
           />

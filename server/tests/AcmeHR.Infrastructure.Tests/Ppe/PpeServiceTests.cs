@@ -23,6 +23,24 @@ public class PpeServiceTests
     }
 
     [Fact]
+    public async Task Review_OwnRequest_IsRefusedAndLeftForAnotherSafetyOfficer()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var requester = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var otherOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new PpeService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(requester.Id, new SubmitPpeRequest(PpeItemType.Gloves, "L", 1, "Torn"));
+
+        var own = await service.ReviewAsync(submitted.Value!.Id, requester.Id, new ReviewPpeRequest(true, null));
+
+        Assert.False(own.Succeeded);
+        Assert.Equal("You cannot review your own PPE request.", own.Error);
+
+        var other = await service.ReviewAsync(submitted.Value.Id, otherOfficer.Id, new ReviewPpeRequest(true, null));
+        Assert.Equal(PpeRequestStatus.Approved, other.Value!.Status);
+    }
+
+    [Fact]
     public async Task FullWorkflow_SubmitApproveIssue_MovesThroughStatusesCorrectly()
     {
         using var dbContext = TestDbContextFactory.Create();

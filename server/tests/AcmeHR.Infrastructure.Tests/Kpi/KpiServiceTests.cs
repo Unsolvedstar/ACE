@@ -144,6 +144,100 @@ public class KpiServiceTests
         Assert.NotNull(engineerSign.Value.FinalizedAtUtc);
     }
 
+    private static async Task<Guid> CreateAppraisalAsync(KpiService service, KpiTemplate template, Employee creator)
+    {
+        var created = await service.CreateAppraisalAsync(
+            creator.Id,
+            new CreateKpiAppraisalRequest("EMP-1", template.Id, "2026", null, "OFFICER-1", "ENGINEER-1", null, null, null, null));
+        return created.Value!.Id;
+    }
+
+    [Fact]
+    public async Task SignOff_ByTheAssignedPeople_NamesThemAsTheSigners()
+    {
+        var (template, _, _, officer, engineer, hr, service, _) = await SeedAppraisalFixtureAsync();
+        var appraisalId = await CreateAppraisalAsync(service, template, hr);
+
+        await service.SignAsBlastingOfficerAsync(appraisalId, officer.Id, new SignKpiAppraisalRequest(TestSignaturePngBase64));
+        var signed = await service.SignAsBlastingEngineerAsync(appraisalId, engineer.Id, new SignKpiAppraisalRequest(TestSignaturePngBase64));
+
+        Assert.Equal(officer.FullName, signed.Value!.BlastingOfficerSignedByName);
+        Assert.Equal(engineer.FullName, signed.Value.BlastingEngineerSignedByName);
+        Assert.NotNull(officer.SignatureImageData); // their first drawing is kept for next time
+        var summary = Assert.Single(await service.GetAllAppraisalsAsync());
+        Assert.Equal(
+            [$"{officer.FullName} (Blasting Officer)", $"{engineer.FullName} (Blasting Engineer)"], summary.SignedOffBy);
+    }
+
+    [Fact]
+    public async Task SignOff_ByHRInSomeonesPlace_IsRecordedAsHRAndNeverTouchesTheirSignature()
+    {
+        var (template, _, _, officer, engineer, hr, service, dbContext) = await SeedAppraisalFixtureAsync();
+        hr.FirstName = "Naledi";
+        byte[] engineersOwnSignature = [1, 2, 3];
+        engineer.SignatureImageData = engineersOwnSignature;
+        await dbContext.SaveChangesAsync();
+        var appraisalId = await CreateAppraisalAsync(service, template, hr);
+
+        var officerStage = await service.SignAsBlastingOfficerAsync(appraisalId, hr.Id, new SignKpiAppraisalRequest(TestSignaturePngBase64));
+        var engineerStage = await service.SignAsBlastingEngineerAsync(appraisalId, hr.Id, new SignKpiAppraisalRequest(null));
+
+        Assert.True(officerStage.Succeeded);
+        Assert.True(engineerStage.Succeeded);
+        Assert.Equal(hr.FullName, engineerStage.Value!.BlastingOfficerSignedByName);
+        Assert.Equal(hr.FullName, engineerStage.Value.BlastingEngineerSignedByName);
+        // The assigned names don't change, so it stays clear who should have signed.
+        Assert.Equal(officer.FullName, engineerStage.Value.BlastingOfficerName);
+
+        // HR's drawing belongs to HR. The officer still has none on file; the engineer keeps their own.
+        Assert.NotNull(hr.SignatureImageData);
+        Assert.Null(officer.SignatureImageData);
+        Assert.Equal(engineersOwnSignature, engineer.SignatureImageData);
+
+        var stored = await dbContext.KpiAppraisals.FindAsync(appraisalId);
+        Assert.Equal(hr.SignatureImageData, stored!.BlastingOfficerSignatureImageData);
+        Assert.Equal(hr.SignatureImageData, stored.BlastingEngineerSignatureImageData);
+        Assert.Equal(hr.Id, stored.BlastingOfficerSignedByEmployeeId);
+        Assert.Equal(hr.Id, stored.BlastingEngineerSignedByEmployeeId);
+
+        var summary = Assert.Single(await service.GetAllAppraisalsAsync());
+        Assert.Equal(
+            [
+                $"{hr.FullName} on behalf of {officer.FullName} (Blasting Officer)",
+                $"{hr.FullName} on behalf of {engineer.FullName} (Blasting Engineer)",
+            ],
+            summary.SignedOffBy);
+        Assert.True((await service.GenerateAppraisalPdfAsync(appraisalId, hr.Id)).Succeeded);
+    }
+
+    [Fact]
+    public async Task SignOff_ByHROnTheirOwnAppraisal_IsRefusedInSomeoneElsesPlace()
+    {
+        var (template, _, _, _, _, hr, service, _) = await SeedAppraisalFixtureAsync();
+        var created = await service.CreateAppraisalAsync(
+            hr.Id, new CreateKpiAppraisalRequest("HR-1", template.Id, "2026", null, "OFFICER-1", "ENGINEER-1", null, null, null, null));
+
+        var result = await service.SignAsBlastingOfficerAsync(
+            created.Value!.Id, hr.Id, new SignKpiAppraisalRequest(TestSignaturePngBase64));
+
+        Assert.False(result.Succeeded);
+        Assert.Null(hr.SignatureImageData);
+    }
+
+    [Fact]
+    public async Task SignOff_FromBeforeSignersWereRecorded_StillShowsTheAssignedName()
+    {
+        var (template, _, _, officer, _, hr, service, dbContext) = await SeedAppraisalFixtureAsync();
+        var appraisalId = await CreateAppraisalAsync(service, template, hr);
+        var stored = await dbContext.KpiAppraisals.FindAsync(appraisalId);
+        stored!.BlastingOfficerSignedAtUtc = DateTime.UtcNow.AddMonths(-3);
+        await dbContext.SaveChangesAsync();
+
+        var detail = await service.GetAppraisalByIdAsync(appraisalId, hr.Id);
+        Assert.Null(detail.Value!.BlastingOfficerSignedByName);
+        Assert.Equal([$"{officer.FullName} (Blasting Officer)"], Assert.Single(await service.GetAllAppraisalsAsync()).SignedOffBy);
+    }
+
     [Fact]
     public async Task SignAsBlastingOfficer_ByWrongEmployee_Fails()
     {

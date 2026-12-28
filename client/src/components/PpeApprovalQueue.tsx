@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
 import { PpeItemTypeLabels, type PpeRequestDto } from "../types/ppe";
 
@@ -7,11 +8,19 @@ interface PpeApprovalQueueProps {
   items: PpeRequestDto[];
   isBusy: boolean;
   canManage: boolean;
+  currentEmployeeId: string | undefined;
   onApprove: (id: string) => void;
   onReject: (id: string, reason: string) => void;
 }
 
-export function PpeApprovalQueue({ items, isBusy, canManage, onApprove, onReject }: PpeApprovalQueueProps) {
+export function PpeApprovalQueue({
+  items,
+  isBusy,
+  canManage,
+  currentEmployeeId,
+  onApprove,
+  onReject,
+}: PpeApprovalQueueProps) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
 
@@ -46,7 +55,8 @@ export function PpeApprovalQueue({ items, isBusy, canManage, onApprove, onReject
                   </p>
                   <p className="mt-1 text-xs text-slate-500">Reason: {item.reason}</p>
                 </div>
-                {canManage && (
+                {canManage && item.employeeId === currentEmployeeId && <OwnRequestNote />}
+                {canManage && item.employeeId !== currentEmployeeId && (
                   <div className="flex gap-2">
                     <button
                       type="button"

@@ -24,6 +24,7 @@ export const LegalAppointmentStatus = {
   Active: 1,
   Rejected: 2,
   Revoked: 3,
+  Expired: 4,
 } as const;
 export type LegalAppointmentStatus = (typeof LegalAppointmentStatus)[keyof typeof LegalAppointmentStatus];
 
@@ -32,6 +33,7 @@ export const LegalAppointmentStatusLabels: Record<LegalAppointmentStatus, string
   [LegalAppointmentStatus.Active]: "Active",
   [LegalAppointmentStatus.Rejected]: "Rejected",
   [LegalAppointmentStatus.Revoked]: "Revoked",
+  [LegalAppointmentStatus.Expired]: "Expired",
 };
 
 export interface LegalAppointmentDto {

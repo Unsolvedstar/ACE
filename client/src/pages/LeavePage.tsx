@@ -271,6 +271,7 @@ export function LeavePage() {
           items={lineManagerQueue}
           isBusy={isReviewing}
           hasSavedSignature={hasSavedSignature}
+          currentEmployeeId={session?.employeeId}
           onApprove={handleLineManagerApprove}
           onReject={handleLineManagerReject}
         />
@@ -282,6 +283,7 @@ export function LeavePage() {
           items={hrQueue}
           isBusy={isReviewing}
           hasSavedSignature={hasSavedSignature}
+          currentEmployeeId={session?.employeeId}
           onApprove={handleHRApprove}
           onReject={handleHRReject}
         />

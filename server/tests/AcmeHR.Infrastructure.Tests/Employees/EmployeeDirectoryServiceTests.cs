@@ -1,4 +1,5 @@
 using AcmeHR.Application.Employees;
+using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Employees;
 using AcmeHR.Infrastructure.Identity;
@@ -34,6 +35,33 @@ public class EmployeeDirectoryServiceTests
 
         Assert.True(result.Succeeded);
         Assert.False(result.Value!.IsActive);
+    }
+
+    [Fact]
+    public async Task SetActiveStatus_Deactivating_EndsOnlyThatEmployeesSessions()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        RefreshToken OpenSession(Guid userId, string hash)
+        {
+            var token = new RefreshToken { Id = Guid.NewGuid(), UserId = userId, TokenHash = hash, ExpiresAtUtc = DateTime.UtcNow.AddDays(14) };
+            dbContext.RefreshTokens.Add(token);
+            return token;
+        }
+        var phone = OpenSession(employee.UserId, "phone");
+        var laptop = OpenSession(employee.UserId, "laptop");
+        var hrSession = OpenSession(hr.UserId, "hr");
+        dbContext.SaveChanges();
+        var service = new EmployeeDirectoryService(dbContext, MockUserManagerFactory.Create().Object);
+
+        await service.SetActiveStatusAsync(employee.Id, hr.Id, new SetEmployeeActiveStatusRequest(false));
+        // Coming back must not revive the old sessions either.
+        await service.SetActiveStatusAsync(employee.Id, hr.Id, new SetEmployeeActiveStatusRequest(true));
+
+        Assert.False(phone.IsActive);
+        Assert.False(laptop.IsActive);
+        Assert.True(hrSession.IsActive);
     }
 
     [Fact]

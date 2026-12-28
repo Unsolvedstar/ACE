@@ -175,6 +175,11 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
             return Result<TimesheetCorrectionDto>.Failure("This correction request has already been reviewed.");
         }
 
+        if (correction.EmployeeId == reviewerId)
+        {
+            return Result<TimesheetCorrectionDto>.Failure("You cannot review your own timesheet correction.");
+        }
+
         correction.ReviewerId = reviewerId;
         correction.ReviewedAtUtc = DateTime.UtcNow;
         correction.Status = review.Approve ? TimesheetCorrectionStatus.Approved : TimesheetCorrectionStatus.Rejected;

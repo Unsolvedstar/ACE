@@ -26,6 +26,13 @@ export const IncidentStatusLabels: Record<IncidentStatus, string> = {
   [IncidentStatus.Closed]: "Closed",
 };
 
+export interface IncidentReviewStepDto {
+  status: IncidentStatus;
+  reviewerName: string;
+  reviewedAtUtc: string;
+  notes: string | null;
+}
+
 export interface IncidentReportDto {
   id: string;
   employeeId: string;
@@ -39,6 +46,7 @@ export interface IncidentReportDto {
   createdAtUtc: string;
   reviewedAtUtc: string | null;
   reviewNotes: string | null;
+  reviewHistory: IncidentReviewStepDto[];
 }
 
 export interface SubmitIncidentReportRequest {

@@ -23,6 +23,7 @@ export interface MedicalExaminationDto {
   restrictions: string | null;
   notes: string | null;
   examinedByName: string;
+  isExpired: boolean;
 }
 
 export interface RecordMedicalExaminationRequest {

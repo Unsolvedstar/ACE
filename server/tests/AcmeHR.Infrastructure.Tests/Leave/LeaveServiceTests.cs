@@ -78,6 +78,51 @@ public class LeaveServiceTests
     }
 
     [Fact]
+    public async Task LineManagerReviewAsync_OwnRequest_IsRefusedAndLeftForAnotherManager()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var requester = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var otherManager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var service = new LeaveService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(requester.Id, new SubmitLeaveRequest(
+            LeaveType.Annual, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 3), "Trip", "0820000000"));
+
+        var own = await service.LineManagerReviewAsync(
+            submitted.Value!.Id, requester.Id, new ReviewLeaveRequest(true, null, SamplePngBase64));
+
+        Assert.False(own.Succeeded);
+        Assert.Equal("You cannot review your own leave request.", own.Error);
+
+        var other = await service.LineManagerReviewAsync(
+            submitted.Value.Id, otherManager.Id, new ReviewLeaveRequest(true, null, SamplePngBase64));
+        Assert.Equal(LeaveRequestStatus.PendingHRApproval, other.Value!.Status);
+    }
+
+    [Fact]
+    public async Task HRReviewAsync_OwnRequest_IsRefusedAndLeftForAnotherHRColleague()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var requester = dbContext.AddEmployee(EmployeeRole.HR);
+        var otherHR = dbContext.AddEmployee(EmployeeRole.HR);
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var service = new LeaveService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(requester.Id, new SubmitLeaveRequest(
+            LeaveType.Annual, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 3), "Trip", "0820000000"));
+        await service.LineManagerReviewAsync(
+            submitted.Value!.Id, manager.Id, new ReviewLeaveRequest(true, null, SamplePngBase64));
+
+        var own = await service.HRReviewAsync(
+            submitted.Value.Id, requester.Id, new ReviewLeaveRequest(true, null, SamplePngBase64));
+
+        Assert.False(own.Succeeded);
+        Assert.Equal("You cannot review your own leave request.", own.Error);
+
+        var other = await service.HRReviewAsync(
+            submitted.Value.Id, otherHR.Id, new ReviewLeaveRequest(true, null, SamplePngBase64));
+        Assert.Equal(LeaveRequestStatus.Approved, other.Value!.Status);
+    }
+
+    [Fact]
     public async Task HRReviewAsync_Approve_MarksFullyApproved()
     {
         using var dbContext = TestDbContextFactory.Create();

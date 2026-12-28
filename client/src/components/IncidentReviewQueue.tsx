@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AttachmentsPanel } from "./AttachmentsPanel";
+import { IncidentReviewHistory } from "./IncidentReviewHistory";
 import { IncidentSeverityBadge } from "./IncidentSeverityBadge";
 import { IncidentStatusBadge } from "./IncidentStatusBadge";
 import { formatDateTime } from "../lib/format";
@@ -63,11 +64,7 @@ export function IncidentReviewQueue({ items, isBusy, canManage, onAdvance }: Inc
                       {item.employeeName} · {item.location} · {formatDateTime(item.occurredAtUtc)}
                     </p>
                     <p className="mt-1.5 text-sm text-slate-600">{item.description}</p>
-                    {item.reviewNotes && (
-                      <p className="mt-1.5 text-xs text-slate-500">
-                        <span className="font-medium">Review notes:</span> {item.reviewNotes}
-                      </p>
-                    )}
+                    <IncidentReviewHistory steps={item.reviewHistory} />
                   </div>
                   {canManage && nextOptions && (
                     <div className="flex shrink-0 gap-2">

@@ -93,6 +93,11 @@ public class PpeService(ApplicationDbContext dbContext, INotificationService not
             return Result<PpeRequestDto>.Failure("This request has already been reviewed.");
         }
 
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<PpeRequestDto>.Failure("You cannot review your own PPE request.");
+        }
+
         entity.ReviewerId = reviewerId;
         entity.ReviewedAtUtc = DateTime.UtcNow;
         entity.Status = review.Approve ? PpeRequestStatus.Approved : PpeRequestStatus.Rejected;

@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { AttachmentsPanel } from "./AttachmentsPanel";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { SignaturePad, type SignaturePadHandle } from "./SignaturePad";
 import { formatDate } from "../lib/format";
 import { AttachmentEntityType } from "../types/attachment";
@@ -10,11 +11,20 @@ interface LeaveApprovalQueueProps {
   items: LeaveRequestDto[];
   isBusy: boolean;
   hasSavedSignature: boolean;
+  currentEmployeeId: string | undefined;
   onApprove: (id: string, signaturePngBase64?: string) => void;
   onReject: (id: string, reason: string) => void;
 }
 
-export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, onApprove, onReject }: LeaveApprovalQueueProps) {
+export function LeaveApprovalQueue({
+  title,
+  items,
+  isBusy,
+  hasSavedSignature,
+  currentEmployeeId,
+  onApprove,
+  onReject,
+}: LeaveApprovalQueueProps) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [approvingId, setApprovingId] = useState<string | null>(null);
@@ -82,24 +92,28 @@ export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, on
                   <p className="mt-1 text-xs text-slate-500">Reason: {item.reason}</p>
                   <p className="text-xs text-slate-500">Contact during leave: {item.contactNumber}</p>
                 </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleApproveClick(item.id)}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => startReject(item.id)}
-                    className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
-                </div>
+                {item.employeeId === currentEmployeeId ? (
+                  <OwnRequestNote />
+                ) : (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleApproveClick(item.id)}
+                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => startReject(item.id)}
+                      className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
               </div>
 
               <AttachmentsPanel

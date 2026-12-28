@@ -3,6 +3,7 @@ import { useAuth } from "../auth/AuthContext";
 import { extractErrorMessage } from "../api/client";
 import { getAllIncidentReports, getMyIncidentReports, submitIncidentReport, updateIncidentStatus } from "../api/incidents";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
+import { IncidentReviewHistory } from "../components/IncidentReviewHistory";
 import { IncidentReviewQueue } from "../components/IncidentReviewQueue";
 import { IncidentSeverityBadge } from "../components/IncidentSeverityBadge";
 import { IncidentStatusBadge } from "../components/IncidentStatusBadge";
@@ -192,11 +193,7 @@ export function IncidentsPage() {
                 <p className="mt-1 text-xs text-slate-500">
                   {report.location} · {formatDateTime(report.occurredAtUtc)}
                 </p>
-                {report.reviewNotes && (
-                  <p className="mt-1.5 text-xs text-slate-500">
-                    <span className="font-medium">Review notes:</span> {report.reviewNotes}
-                  </p>
-                )}
+                <IncidentReviewHistory steps={report.reviewHistory} />
                 <AttachmentsPanel entityType={AttachmentEntityType.IncidentReport} entityId={report.id} canUpload compact />
               </li>
             ))}

@@ -24,11 +24,15 @@ public class KpiAppraisal
     public DateOnly? Checkpoint3Date { get; set; }
     public DateOnly? Checkpoint4Date { get; set; }
 
+    // Who is meant to sign (…EmployeeId) and who actually did (…SignedByEmployeeId) can differ: HR or
+    // an Executive may sign in someone's place. SignedBy is null on sign-offs older than this column.
     public Guid BlastingOfficerEmployeeId { get; set; }
+    public Guid? BlastingOfficerSignedByEmployeeId { get; set; }
     public DateTime? BlastingOfficerSignedAtUtc { get; set; }
     public byte[]? BlastingOfficerSignatureImageData { get; set; }
 
     public Guid BlastingEngineerEmployeeId { get; set; }
+    public Guid? BlastingEngineerSignedByEmployeeId { get; set; }
     public DateTime? BlastingEngineerSignedAtUtc { get; set; }
     public byte[]? BlastingEngineerSignatureImageData { get; set; }
 

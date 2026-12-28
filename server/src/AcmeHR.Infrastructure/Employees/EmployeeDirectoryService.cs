@@ -87,6 +87,21 @@ public class EmployeeDirectoryService(ApplicationDbContext dbContext, UserManage
         }
 
         employee.IsActive = request.IsActive;
+
+        if (!request.IsActive)
+        {
+            // Signs them out everywhere. Without this, a session on an old phone would start working
+            // again if they were ever reactivated.
+            var openSessions = await dbContext.RefreshTokens
+                .Where(t => t.UserId == employee.UserId && t.RevokedAtUtc == null)
+                .ToListAsync(cancellationToken);
+
+            foreach (var session in openSessions)
+            {
+                session.RevokedAtUtc = DateTime.UtcNow;
+            }
+        }
+
         await dbContext.SaveChangesAsync(cancellationToken);
 
         var email = await dbContext.Users

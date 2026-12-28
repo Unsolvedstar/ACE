@@ -119,6 +119,24 @@ public class TimesheetServiceTests
     }
 
     [Fact]
+    public async Task ReviewCorrection_OwnCorrection_IsRefusedAndLeavesTheEntryUnchanged()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var service = CreateService(dbContext);
+        var entry = (await service.ClockInAsync(manager.Id)).Value!;
+        var submitted = await service.SubmitCorrectionAsync(
+            manager.Id, new SubmitTimesheetCorrectionRequest(entry.Id, entry.ClockInUtc.AddHours(-3), null, "Started earlier"));
+
+        var own = await service.ReviewCorrectionAsync(
+            submitted.Value!.Id, manager.Id, new ReviewTimesheetCorrectionRequest(true, null));
+
+        Assert.False(own.Succeeded);
+        Assert.Equal("You cannot review your own timesheet correction.", own.Error);
+        Assert.Equal(entry.ClockInUtc, (await service.GetHistoryAsync(manager.Id))[0].ClockInUtc);
+    }
+
+    [Fact]
     public async Task ReviewCorrection_AlreadyReviewed_Fails()
     {
         using var dbContext = TestDbContextFactory.Create();

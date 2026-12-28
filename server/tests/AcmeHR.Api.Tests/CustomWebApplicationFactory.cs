@@ -10,6 +10,10 @@ namespace AcmeHR.Api.Tests;
 
 public class CustomWebApplicationFactory : WebApplicationFactory<Program>
 {
+    // Named once per factory so every request sees the same data. (The options below are rebuilt for
+    // each request, so generating the name there would hand each one its own empty database.)
+    private readonly string _databaseName = Guid.NewGuid().ToString();
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         // "Testing", not "Development" — Program.cs only runs EF migrations/seeding when
@@ -34,7 +38,7 @@ public class CustomWebApplicationFactory : WebApplicationFactory<Program>
             services.RemoveAll<IDbContextOptionsConfiguration<ApplicationDbContext>>();
 
             services.AddDbContext<ApplicationDbContext>(options =>
-                options.UseInMemoryDatabase(Guid.NewGuid().ToString()));
+                options.UseInMemoryDatabase(_databaseName));
         });
     }
 }

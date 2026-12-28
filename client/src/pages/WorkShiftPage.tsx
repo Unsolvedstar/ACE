@@ -330,6 +330,7 @@ export function WorkShiftPage() {
           title="Pending my approval (Line Manager)"
           items={lineManagerQueue}
           isBusy={isReviewing}
+          currentEmployeeId={session?.employeeId}
           onApprove={handleLineManagerApprove}
           onReject={handleLineManagerReject}
         />
@@ -340,6 +341,7 @@ export function WorkShiftPage() {
           title="Pending HR approval"
           items={hrQueue}
           isBusy={isReviewing}
+          currentEmployeeId={session?.employeeId}
           onApprove={handleHRApprove}
           onReject={handleHRReject}
         />

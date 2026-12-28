@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { formatDate } from "../lib/format";
 import { ShiftTypeLabels, type ShiftChangeRequestDto } from "../types/workShift";
 
@@ -6,11 +7,19 @@ interface ShiftApprovalQueueProps {
   title: string;
   items: ShiftChangeRequestDto[];
   isBusy: boolean;
+  currentEmployeeId: string | undefined;
   onApprove: (id: string) => void;
   onReject: (id: string, reason: string) => void;
 }
 
-export function ShiftApprovalQueue({ title, items, isBusy, onApprove, onReject }: ShiftApprovalQueueProps) {
+export function ShiftApprovalQueue({
+  title,
+  items,
+  isBusy,
+  currentEmployeeId,
+  onApprove,
+  onReject,
+}: ShiftApprovalQueueProps) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
 
@@ -52,24 +61,28 @@ export function ShiftApprovalQueue({ title, items, isBusy, onApprove, onReject }
                   <p className="mt-1 text-xs text-slate-500">Reason: {item.reason}</p>
                   {item.comments && <p className="text-xs text-slate-500">Comments: {item.comments}</p>}
                 </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => onApprove(item.id)}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => startReject(item.id)}
-                    className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
-                </div>
+                {item.employeeId === currentEmployeeId ? (
+                  <OwnRequestNote />
+                ) : (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => onApprove(item.id)}
+                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => startReject(item.id)}
+                      className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
               </div>
 
               {rejectingId === item.id && (

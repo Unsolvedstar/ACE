@@ -37,6 +37,26 @@ public class MedicalServiceTests
         Assert.Equal("No heavy lifting", result.Value!.Restrictions);
     }
 
+    [Theory]
+    [InlineData(-1, true)]
+    [InlineData(0, false)] // still valid on the expiry date itself
+    [InlineData(1, false)]
+    public async Task GetMyExaminations_SaysWhetherTheMedicalHasExpired(int expiresInDays, bool expectedExpired)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var nurse = dbContext.AddEmployee(EmployeeRole.Medical);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee, "EMP-1");
+        var service = new MedicalService(dbContext);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        await service.RecordAsync(nurse.Id, new RecordMedicalExaminationRequest(
+            "EMP-1", today.AddYears(-1), today.AddDays(expiresInDays), FitnessStatus.Fit, null, null));
+
+        var exam = Assert.Single(await service.GetMyExaminationsAsync(employee.Id));
+
+        Assert.Equal(expectedExpired, exam.IsExpired);
+        Assert.Equal(FitnessStatus.Fit, exam.Status);
+    }
+
     [Fact]
     public async Task Record_ExpiryBeforeExamDate_Fails()
     {

@@ -93,6 +93,11 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
             return Result<LeaveRequestDto>.Failure("This request is no longer awaiting line manager approval.");
         }
 
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<LeaveRequestDto>.Failure("You cannot review your own leave request.");
+        }
+
         var signatureResult = await ResolveReviewerSignatureAsync(reviewerId, review.SignaturePngBase64, cancellationToken);
         if (!signatureResult.Succeeded)
         {
@@ -133,6 +138,11 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
         if (entity.Status != LeaveRequestStatus.PendingHRApproval)
         {
             return Result<LeaveRequestDto>.Failure("This request is no longer awaiting HR approval.");
+        }
+
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<LeaveRequestDto>.Failure("You cannot review your own leave request.");
         }
 
         var signatureResult = await ResolveReviewerSignatureAsync(reviewerId, review.SignaturePngBase64, cancellationToken);

@@ -8,6 +8,14 @@ namespace AcmeHR.Infrastructure.Tests.LegalAppointments;
 
 public class LegalAppointmentServiceTests
 {
+    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+    private static SubmitLegalAppointmentRequest Appointment(
+        DateOnly validTo,
+        LegalAppointmentType type = LegalAppointmentType.CompetentPerson,
+        string scope = "Competent person for excavation") =>
+        new(type, "J. Smith, Mine Manager", scope, validTo.AddYears(-1), validTo);
+
     [Fact]
     public async Task Submit_ValidToBeforeValidFrom_Fails()
     {
@@ -32,7 +40,7 @@ public class LegalAppointmentServiceTests
 
         var submitted = await service.SubmitAsync(employee.Id, new SubmitLegalAppointmentRequest(
             LegalAppointmentType.ResponsibleEngineer, "J. Smith, Mine Manager", "Engineering oversight",
-            new DateOnly(2026, 8, 10), new DateOnly(2026, 8, 11)));
+            Today, Today.AddYears(1)));
         Assert.Equal(LegalAppointmentStatus.Pending, submitted.Value!.Status);
 
         var approved = await service.ReviewAsync(submitted.Value.Id, safetyOfficer.Id, new ReviewLegalAppointmentRequest(true, null));
@@ -47,6 +55,77 @@ public class LegalAppointmentServiceTests
         Assert.NotNull(revoked.Value.RevokedAtUtc);
 
         Assert.Empty(await service.GetActiveAppointmentsAsync());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Review_OwnAppointment_IsRefusedAndLeftForAnotherSafetyOfficer(bool approve)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var requester = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var otherOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new LegalAppointmentService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(
+            requester.Id, Appointment(Today.AddYears(1), LegalAppointmentType.SiteManager));
+
+        var own = await service.ReviewAsync(submitted.Value!.Id, requester.Id, new ReviewLegalAppointmentRequest(approve, null));
+
+        Assert.False(own.Succeeded);
+        Assert.Equal("You cannot review your own legal appointment.", own.Error);
+        Assert.Single(await service.GetPendingApprovalsAsync());
+
+        var other = await service.ReviewAsync(submitted.Value.Id, otherOfficer.Id, new ReviewLegalAppointmentRequest(true, null));
+        Assert.Equal(LegalAppointmentStatus.Active, other.Value!.Status);
+    }
+
+    [Theory]
+    [InlineData(-1, LegalAppointmentStatus.Expired)]
+    [InlineData(0, LegalAppointmentStatus.Active)] // still in force on its last day
+    [InlineData(1, LegalAppointmentStatus.Active)]
+    public async Task ApprovedAppointment_StopsBeingActiveAfterItsEndDate(int endsInDays, LegalAppointmentStatus expected)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new LegalAppointmentService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(employee.Id, Appointment(Today.AddDays(endsInDays)));
+        await service.ReviewAsync(submitted.Value!.Id, safetyOfficer.Id, new ReviewLegalAppointmentRequest(true, null));
+
+        Assert.Equal(expected, Assert.Single(await service.GetMyAppointmentsAsync(employee.Id)).Status);
+        Assert.Equal(expected, Assert.Single(await service.GetActiveAppointmentsAsync()).Status);
+    }
+
+    [Fact]
+    public async Task GetActive_ShowsLapsedAppointmentsFirst_UntilTheyAreRenewedOrRevoked()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new LegalAppointmentService(dbContext, new NotificationService(dbContext));
+
+        async Task<Guid> ApproveAsync(DateOnly validTo, string scope)
+        {
+            var submitted = await service.SubmitAsync(employee.Id, Appointment(validTo, scope: scope));
+            await service.ReviewAsync(submitted.Value!.Id, safetyOfficer.Id, new ReviewLegalAppointmentRequest(true, null));
+            return submitted.Value.Id;
+        }
+
+        var explosives = await ApproveAsync(Today.AddMonths(6), "Competent person for explosives");
+        var lapsedExcavation = await ApproveAsync(Today.AddDays(-10), "Competent person for excavation");
+
+        // Being current for explosives must not hide that the excavation appointment has run out.
+        Assert.Equal([lapsedExcavation, explosives], (await service.GetActiveAppointmentsAsync()).Select(a => a.Id));
+
+        var renewed = await ApproveAsync(Today.AddYears(1), "competent person for excavation ");
+        Assert.Equal(
+            new[] { explosives, renewed }.Order(),
+            (await service.GetActiveAppointmentsAsync()).Select(a => a.Id).Order());
+
+        var lapsedScaffolding = await ApproveAsync(Today.AddDays(-3), "Competent person for scaffolding");
+        Assert.Equal(lapsedScaffolding, (await service.GetActiveAppointmentsAsync())[0].Id);
+        Assert.True((await service.RevokeAsync(lapsedScaffolding, new RevokeLegalAppointmentRequest("No longer needed"))).Succeeded);
+        Assert.DoesNotContain(await service.GetActiveAppointmentsAsync(), a => a.Id == lapsedScaffolding);
     }
 
     [Fact]

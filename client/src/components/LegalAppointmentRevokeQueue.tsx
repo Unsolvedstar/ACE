@@ -1,4 +1,5 @@
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { LegalAppointmentStatusBadge } from "./LegalAppointmentStatusBadge";
 import { formatDate } from "../lib/format";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
 import { LegalAppointmentTypeLabels, type LegalAppointmentDto } from "../types/legalAppointment";
@@ -14,7 +15,7 @@ export function LegalAppointmentRevokeQueue({ items, isBusy, canManage, onRevoke
   return (
     <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
       <div className="border-b border-slate-200 px-6 py-4">
-        <h3 className="text-sm font-semibold text-slate-900">Active appointments — revoke if needed</h3>
+        <h3 className="text-sm font-semibold text-slate-900">Active and expired appointments — revoke if needed</h3>
       </div>
       {items.length === 0 ? (
         <p className="px-6 py-8 text-center text-sm text-slate-500">No active appointments.</p>
@@ -24,7 +25,10 @@ export function LegalAppointmentRevokeQueue({ items, isBusy, canManage, onRevoke
             <li key={item.id} className="px-6 py-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="text-sm font-medium text-slate-900">{item.employeeName}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-medium text-slate-900">{item.employeeName}</p>
+                    <LegalAppointmentStatusBadge status={item.status} />
+                  </div>
                   <p className="text-sm text-slate-600">
                     {LegalAppointmentTypeLabels[item.appointmentType]} — Appointed by {item.appointedBy} —{" "}
                     {formatDate(item.validFrom)} to {formatDate(item.validTo)}

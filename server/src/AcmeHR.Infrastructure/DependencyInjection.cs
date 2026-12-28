@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
 using System.Text;
 using AcmeHR.Application.Account;
 using AcmeHR.Application.Acknowledgments;
@@ -113,7 +114,8 @@ public static class DependencyInjection
                             context.Token = accessToken;
                         }
                         return Task.CompletedTask;
-                    }
+                    },
+                    OnTokenValidated = RejectDeactivatedEmployeeAsync
                 };
             });
 
@@ -207,5 +209,21 @@ public static class DependencyInjection
         services.AddHostedService<Workflows.WorkflowExecutionWorker>();
 
         return services;
+    }
+
+    // An access token stays valid for up to an hour, so without this check someone HR has just
+    // deactivated could carry on using the app until theirs ran out.
+    private static async Task RejectDeactivatedEmployeeAsync(TokenValidatedContext context)
+    {
+        var dbContext = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
+
+        var isActive = Guid.TryParse(context.Principal?.FindFirstValue("employeeId"), out var employeeId)
+            && await dbContext.Employees.AnyAsync(
+                e => e.Id == employeeId && e.IsActive, context.HttpContext.RequestAborted);
+
+        if (!isActive)
+        {
+            context.Fail("This employee account is not active.");
+        }
     }
 }

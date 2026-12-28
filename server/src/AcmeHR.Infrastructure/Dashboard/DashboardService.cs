@@ -1,5 +1,6 @@
 using AcmeHR.Application.Dashboard;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Certificates;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -47,37 +48,46 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
             .CountAsync(i => i.CreatedAtUtc >= startOfMonth, cancellationToken);
     }
 
+    // The share of active employees whose latest medical found them fit and hasn't run out. Someone
+    // with no medical at all counts as not compliant, the same as someone whose medical has expired.
     private async Task<double?> GetMedicalCompliancePercentAsync(CancellationToken cancellationToken)
     {
-        var examinations = await dbContext.MedicalExaminations
-            .Select(m => new { m.EmployeeId, m.ExamDate, m.Status })
-            .ToListAsync(cancellationToken);
-
-        if (examinations.Count == 0)
+        // Nothing recorded at all means the module isn't in use yet, which isn't the same as 0%.
+        if (!await dbContext.MedicalExaminations.AnyAsync(cancellationToken))
         {
             return null;
         }
 
-        var latestByEmployee = examinations
-            .GroupBy(m => m.EmployeeId)
-            .Select(g => g.OrderByDescending(m => m.ExamDate).First().Status)
-            .ToList();
+        var activeEmployeeCount = await dbContext.Employees.CountAsync(e => e.IsActive, cancellationToken);
+        if (activeEmployeeCount == 0)
+        {
+            return null;
+        }
 
-        var compliantCount = latestByEmployee.Count(status => status is FitnessStatus.Fit or FitnessStatus.FitWithRestrictions);
-        return Math.Round(compliantCount * 100.0 / latestByEmployee.Count, 1);
+        var examinations = await dbContext.MedicalExaminations
+            .Where(m => m.Employee!.IsActive)
+            .ToListAsync(cancellationToken);
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var compliantCount = examinations
+            .GroupBy(m => m.EmployeeId)
+            .Select(g => g.OrderByDescending(m => m.ExamDate).ThenByDescending(m => m.CreatedAtUtc).First())
+            .Count(m => m.Status is FitnessStatus.Fit or FitnessStatus.FitWithRestrictions && !m.IsExpiredOn(today));
+
+        return Math.Round(compliantCount * 100.0 / activeEmployeeCount, 1);
     }
 
     private async Task<double?> GetTrainingCompliancePercentAsync(CancellationToken cancellationToken)
     {
-        var expiryDates = await dbContext.Certificates.Select(c => c.ExpiryDate).ToListAsync(cancellationToken);
-        if (expiryDates.Count == 0)
+        var certificates = await CurrentCertificates.LoadAsync(dbContext, cancellationToken);
+        if (certificates.Count == 0)
         {
             return null;
         }
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var compliantCount = expiryDates.Count(expiry => expiry >= today);
-        return Math.Round(compliantCount * 100.0 / expiryDates.Count, 1);
+        var compliantCount = certificates.Count(c => c.ExpiryDate >= today);
+        return Math.Round(compliantCount * 100.0 / certificates.Count, 1);
     }
 
     private async Task<double?> GetMyKpiOverallScorePercentAsync(Guid employeeId, CancellationToken cancellationToken)

@@ -87,5 +87,6 @@ public class MedicalService(ApplicationDbContext dbContext) : IMedicalService
             entity.Status,
             entity.Restrictions,
             entity.Notes,
-            examinedByName);
+            examinedByName,
+            entity.IsExpiredOn(DateOnly.FromDateTime(DateTime.UtcNow)));
 }

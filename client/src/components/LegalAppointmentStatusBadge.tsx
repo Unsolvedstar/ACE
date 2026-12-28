@@ -6,6 +6,7 @@ const toneByStatus: Record<LegalAppointmentStatus, BadgeTone> = {
   [LegalAppointmentStatus.Active]: "emerald",
   [LegalAppointmentStatus.Rejected]: "red",
   [LegalAppointmentStatus.Revoked]: "slate",
+  [LegalAppointmentStatus.Expired]: "red",
 };
 
 export function LegalAppointmentStatusBadge({ status }: { status: LegalAppointmentStatus }) {

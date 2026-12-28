@@ -218,7 +218,7 @@ export function MedicalPage() {
                       <td className="px-6 py-2 text-slate-700">{formatDate(exam.examDate)}</td>
                       <td className="px-6 py-2 text-slate-700">{formatDate(exam.expiryDate)}</td>
                       <td className="px-6 py-2">
-                        <FitnessStatusBadge status={exam.status} />
+                        <FitnessStatusBadge status={exam.status} isExpired={exam.isExpired} />
                       </td>
                       <td className="px-6 py-2 text-slate-500">{exam.examinedByName}</td>
                       <td className="px-6 py-2">
@@ -262,7 +262,7 @@ export function MedicalPage() {
                   <td className="px-6 py-2 text-slate-700">{formatDate(exam.examDate)}</td>
                   <td className="px-6 py-2 text-slate-700">{formatDate(exam.expiryDate)}</td>
                   <td className="px-6 py-2">
-                    <FitnessStatusBadge status={exam.status} />
+                    <FitnessStatusBadge status={exam.status} isExpired={exam.isExpired} />
                   </td>
                   <td className="px-6 py-2 text-slate-500">{exam.restrictions ?? "—"}</td>
                   <td className="px-6 py-2 text-slate-500">{exam.examinedByName}</td>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { formatDate } from "../lib/format";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
 import { LegalAppointmentTypeLabels, type LegalAppointmentDto } from "../types/legalAppointment";
@@ -8,6 +9,7 @@ interface LegalAppointmentApprovalQueueProps {
   items: LegalAppointmentDto[];
   isBusy: boolean;
   canManage: boolean;
+  currentEmployeeId: string | undefined;
   onApprove: (id: string) => void;
   onReject: (id: string, reason: string) => void;
 }
@@ -16,6 +18,7 @@ export function LegalAppointmentApprovalQueue({
   items,
   isBusy,
   canManage,
+  currentEmployeeId,
   onApprove,
   onReject,
 }: LegalAppointmentApprovalQueueProps) {
@@ -53,7 +56,8 @@ export function LegalAppointmentApprovalQueue({
                   </p>
                   <p className="mt-1 text-xs text-slate-500">{item.description}</p>
                 </div>
-                {canManage && (
+                {canManage && item.employeeId === currentEmployeeId && <OwnRequestNote />}
+                {canManage && item.employeeId !== currentEmployeeId && (
                   <div className="flex gap-2">
                     <button
                       type="button"

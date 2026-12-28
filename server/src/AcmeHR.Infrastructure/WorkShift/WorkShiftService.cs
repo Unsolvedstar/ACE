@@ -83,6 +83,11 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
             return Result<ShiftChangeRequestDto>.Failure("This request is no longer awaiting line manager approval.");
         }
 
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<ShiftChangeRequestDto>.Failure("You cannot review your own shift change request.");
+        }
+
         entity.LineManagerReviewerId = reviewerId;
         entity.LineManagerReviewedAtUtc = DateTime.UtcNow;
         entity.Status = review.Approve ? ShiftRequestStatus.PendingHRApproval : ShiftRequestStatus.Rejected;
@@ -116,6 +121,11 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
         if (entity.Status != ShiftRequestStatus.PendingHRApproval)
         {
             return Result<ShiftChangeRequestDto>.Failure("This request is no longer awaiting HR approval.");
+        }
+
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<ShiftChangeRequestDto>.Failure("You cannot review your own shift change request.");
         }
 
         entity.HRReviewerId = reviewerId;

@@ -50,6 +50,10 @@ public record KpiAppraisalItemDto(
     string? Checkpoint4Comment,
     string? Evaluation);
 
+/// <summary>
+/// The …SignedByName fields say who actually signed, which is HR or an Executive when they signed in
+/// the assigned person's place. Null if unsigned, or signed before the app kept track of it.
+/// </summary>
 public record KpiAppraisalDetailDto(
     Guid Id,
     Guid EmployeeId,
@@ -66,9 +70,11 @@ public record KpiAppraisalDetailDto(
     Guid BlastingOfficerEmployeeId,
     string BlastingOfficerName,
     DateTime? BlastingOfficerSignedAtUtc,
+    string? BlastingOfficerSignedByName,
     Guid BlastingEngineerEmployeeId,
     string BlastingEngineerName,
     DateTime? BlastingEngineerSignedAtUtc,
+    string? BlastingEngineerSignedByName,
     DateTime CreatedAtUtc,
     DateTime? FinalizedAtUtc,
     double? OverallScorePercent,

@@ -20,6 +20,8 @@ public class AuthService(
 {
     private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(14);
 
+    private const string DeactivatedMessage = "This account has been deactivated. Please contact HR.";
+
     public async Task<AuthResult<AuthResponse>> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
     {
         if (request.Role != EmployeeRole.Employee)
@@ -137,6 +139,12 @@ public class AuthService(
             return AuthResult<AuthResponse>.Failure("No employee profile is linked to this account.");
         }
 
+        // Only said once the password has checked out, so it can't be used to find out who works here.
+        if (!employee.IsActive)
+        {
+            return AuthResult<AuthResponse>.Failure(DeactivatedMessage);
+        }
+
         var (token, expiresAtUtc) = jwtTokenGenerator.GenerateToken(user.Id, user.Email!, employee);
         var refreshToken = await IssueRefreshTokenAsync(user.Id, cancellationToken);
 
@@ -191,6 +199,11 @@ public class AuthService(
         if (employee is null)
         {
             return AuthResult<AuthResponse>.Failure("No employee profile is linked to this account.");
+        }
+
+        if (!employee.IsActive)
+        {
+            return AuthResult<AuthResponse>.Failure(DeactivatedMessage);
         }
 
         // Rotate: revoke the presented token and issue a fresh one, so a stolen refresh token

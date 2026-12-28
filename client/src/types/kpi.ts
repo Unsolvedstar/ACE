@@ -99,9 +99,12 @@ export interface KpiAppraisalDetailDto {
   blastingOfficerEmployeeId: string;
   blastingOfficerName: string;
   blastingOfficerSignedAtUtc: string | null;
+  /** Who actually signed: HR or an Executive if they signed in the assigned person's place. */
+  blastingOfficerSignedByName: string | null;
   blastingEngineerEmployeeId: string;
   blastingEngineerName: string;
   blastingEngineerSignedAtUtc: string | null;
+  blastingEngineerSignedByName: string | null;
   createdAtUtc: string;
   finalizedAtUtc: string | null;
   overallScorePercent: number | null;

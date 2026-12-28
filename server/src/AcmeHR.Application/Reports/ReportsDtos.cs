@@ -26,7 +26,8 @@ public record ReportsSummaryDto(
 /// A transparent, explainable per-site safety risk score (0-100, higher = riskier) — not a
 /// black-box ML prediction. It combines each site's incident rate, PPE issuance backlog, and
 /// certificate expiry gap (each normalized against the average across your own sites, so the
-/// score reads as "relative to your other sites" rather than an invented absolute threshold),
+/// score reads as "relative to your other sites" rather than an invented absolute threshold; while
+/// fewer than two sites have anything to compare for a factor, it is scored on its own scale),
 /// plus a trend adjustment comparing the last 30 days of incidents to the 30 before that. Any
 /// Critical-severity incident in the last 30 days floors the band at Elevated regardless of the
 /// numeric score, so a single serious incident can never be averaged away.

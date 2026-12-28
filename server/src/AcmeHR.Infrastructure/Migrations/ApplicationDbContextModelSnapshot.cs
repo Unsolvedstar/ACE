@@ -610,6 +610,37 @@ namespace AcmeHR.Infrastructure.Migrations
                     b.ToTable("IncidentReports", (string)null);
                 });
 
+            modelBuilder.Entity("AcmeHR.Domain.Entities.IncidentReviewStep", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("IncidentReportId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Notes")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTime>("ReviewedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ReviewerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("character varying(30)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("IncidentReportId");
+
+                    b.ToTable("IncidentReviewSteps", (string)null);
+                });
+
             modelBuilder.Entity("AcmeHR.Domain.Entities.KpiAppraisal", b =>
                 {
                     b.Property<Guid>("Id")
@@ -625,6 +656,9 @@ namespace AcmeHR.Infrastructure.Migrations
                     b.Property<DateTime?>("BlastingEngineerSignedAtUtc")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("BlastingEngineerSignedByEmployeeId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid>("BlastingOfficerEmployeeId")
                         .HasColumnType("uuid");
 
@@ -633,6 +667,9 @@ namespace AcmeHR.Infrastructure.Migrations
 
                     b.Property<DateTime?>("BlastingOfficerSignedAtUtc")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("BlastingOfficerSignedByEmployeeId")
+                        .HasColumnType("uuid");
 
                     b.Property<DateOnly?>("Checkpoint1Date")
                         .HasColumnType("date");
@@ -2056,6 +2093,17 @@ namespace AcmeHR.Infrastructure.Migrations
                     b.Navigation("Employee");
                 });
 
+            modelBuilder.Entity("AcmeHR.Domain.Entities.IncidentReviewStep", b =>
+                {
+                    b.HasOne("AcmeHR.Domain.Entities.IncidentReport", "IncidentReport")
+                        .WithMany("ReviewSteps")
+                        .HasForeignKey("IncidentReportId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("IncidentReport");
+                });
+
             modelBuilder.Entity("AcmeHR.Domain.Entities.KpiAppraisal", b =>
                 {
                     b.HasOne("AcmeHR.Domain.Entities.Employee", "Employee")
@@ -2424,6 +2472,11 @@ namespace AcmeHR.Infrastructure.Migrations
             modelBuilder.Entity("AcmeHR.Domain.Entities.Folder", b =>
                 {
                     b.Navigation("Boards");
+                });
+
+            modelBuilder.Entity("AcmeHR.Domain.Entities.IncidentReport", b =>
+                {
+                    b.Navigation("ReviewSteps");
                 });
 
             modelBuilder.Entity("AcmeHR.Domain.Entities.KpiAppraisal", b =>
