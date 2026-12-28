@@ -1,7 +1,8 @@
-import axios from "axios";
+import axios, { type InternalAxiosRequestConfig } from "axios";
 
 export const TOKEN_STORAGE_KEY = "acmehr.accessToken";
 export const REFRESH_TOKEN_STORAGE_KEY = "acmehr.refreshToken";
+export const SESSION_STORAGE_KEY = "acmehr.session";
 export const SESSION_EXPIRED_EVENT = "auth:session-expired";
 
 // VITE_API_BASE_URL lets the built frontend point at an API hosted on a different
@@ -12,7 +13,23 @@ export const apiClient = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL || "/api",
 });
 
-apiClient.interceptors.request.use((config) => {
+type RequestConfig = InternalAxiosRequestConfig & { _session?: string | null; _retry?: boolean };
+
+// Who is signed in, for all tabs of the browser alike. It is different for every sign-in, because it includes
+// when that one expires.
+function currentSession(): string | null {
+  return localStorage.getItem(SESSION_STORAGE_KEY);
+}
+
+// Computers get shared, and an answer can still be on its way when the next person is already signed in. The
+// stored tokens are theirs by then. To the caller this is the same as getting no answer: there was nothing
+// wrong with the request itself.
+function checkSameSession(session: string | null | undefined) {
+  if (session !== currentSession()) throw new axios.CanceledError("Signed out before this was finished.");
+}
+
+apiClient.interceptors.request.use((config: RequestConfig) => {
+  config._session = currentSession();
   const token = localStorage.getItem(TOKEN_STORAGE_KEY);
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -39,6 +56,7 @@ function renewSession(): Promise<boolean> {
 // False means the session is over and the user has to sign in again. If the server couldn't be reached
 // or was too busy, the session isn't over: this throws, and the request fails as it does when offline.
 async function requestNewTokens(): Promise<boolean> {
+  const session = currentSession();
   const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
   if (refreshToken) {
     try {
@@ -47,6 +65,7 @@ async function requestNewTokens(): Promise<boolean> {
         { refreshToken },
         { timeout: RENEWAL_TIMEOUT_MS },
       );
+      checkSameSession(session);
       localStorage.setItem(TOKEN_STORAGE_KEY, data.accessToken);
       localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
       return true;
@@ -55,6 +74,7 @@ async function requestNewTokens(): Promise<boolean> {
       // The server refused. Handled below, the same as having no refresh token at all.
     }
   }
+  checkSameSession(session);
   window.dispatchEvent(new Event(SESSION_EXPIRED_EVENT));
   return false;
 }
@@ -68,15 +88,23 @@ function isTemporaryFailure(error: unknown): boolean {
 }
 
 apiClient.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    // If someone else has signed in since, the page that asked for this is gone. But it may still have more
+    // to send, such as the file that goes with a new policy, and that would go out in their name.
+    const { _session } = response.config as RequestConfig;
+    if (_session && currentSession()) checkSameSession(_session);
+    return response;
+  },
   async (error) => {
-    const originalRequest = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
+    const originalRequest = error.config as RequestConfig | undefined;
 
     const isAuthEndpoint = originalRequest?.url?.startsWith("/auth/");
     if (!axios.isAxiosError(error) || error.response?.status !== 401 || !originalRequest || originalRequest._retry || isAuthEndpoint) {
       return Promise.reject(error);
     }
 
+    // Otherwise it would be sent again in the name of the next person.
+    checkSameSession(originalRequest._session);
     originalRequest._retry = true;
 
     if (!(await renewSession())) {

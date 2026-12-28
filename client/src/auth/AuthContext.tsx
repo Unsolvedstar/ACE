@@ -1,9 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
-import { apiClient, REFRESH_TOKEN_STORAGE_KEY, SESSION_EXPIRED_EVENT, TOKEN_STORAGE_KEY } from "../api/client";
+import {
+  apiClient,
+  REFRESH_TOKEN_STORAGE_KEY,
+  SESSION_EXPIRED_EVENT,
+  SESSION_STORAGE_KEY,
+  TOKEN_STORAGE_KEY,
+} from "../api/client";
 import { useToast } from "../components/ToastProvider";
 import type { AuthResponse } from "../types/auth";
-
-const SESSION_STORAGE_KEY = "acmehr.session";
 
 interface Session {
   employeeId: string;
@@ -72,6 +76,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     window.addEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleSessionExpired);
   }, [signOut, session, showError]);
+
+  // All tabs of the browser share one sign-in. A tab that was left open has to follow it, or it goes on showing
+  // the previous person while everything done there is recorded in the name of the next one.
+  useEffect(() => {
+    function handleStorage(event: StorageEvent) {
+      // The key is null if everything was cleared at once.
+      if (event.key === SESSION_STORAGE_KEY || event.key === null) setSession(readStoredSession());
+    }
+    window.addEventListener("storage", handleStorage);
+    return () => window.removeEventListener("storage", handleStorage);
+  }, []);
 
   const value = useMemo<AuthContextValue>(
     () => ({ session, isAuthenticated: session !== null, signIn, signOut }),

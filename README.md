@@ -68,6 +68,7 @@ Production hardening baked in:
 - **Security response headers** — `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy` on every API response (and on the nginx-served frontend in Docker).
 - **Input validation** — FluentValidation covers every write request DTO across all modules; malformed input returns `400` with per-field messages before it reaches a service.
 - **Single-use refresh tokens** — every renewal replaces the refresh token, so a stolen one is soon worthless. A used token is still accepted for up to five minutes, as long as its replacement hasn't been used or signed out, so that losing the reply on a bad connection doesn't sign anyone out.
+- **One person per browser** — all tabs of the web portal share one sign-in. If someone signs out, or someone else signs in, every open tab follows, so that work isn't recorded under the wrong name.
 - **Refresh-token cleanup** — a background service sweeps expired refresh tokens out of the database every 24 hours.
 
 ### Backend tests
