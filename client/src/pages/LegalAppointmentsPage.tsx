@@ -10,6 +10,7 @@ import {
   reviewLegalAppointment,
   submitLegalAppointment,
 } from "../api/legalAppointments";
+import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { LegalAppointmentApprovalQueue } from "../components/LegalAppointmentApprovalQueue";
 import { LegalAppointmentRevokeQueue } from "../components/LegalAppointmentRevokeQueue";
@@ -51,7 +52,7 @@ export function LegalAppointmentsPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isBusy, setIsBusy] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<AttachmentInputHandle>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -88,7 +89,7 @@ export function LegalAppointmentsPage() {
       }
       setForm(initialForm);
       setAttachmentFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      fileInputRef.current?.clear();
       await loadAll();
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -169,13 +170,7 @@ export function LegalAppointmentsPage() {
           </label>
           <label className="flex flex-col gap-1 text-sm text-slate-700 sm:col-span-2">
             Attachment (optional)
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
-            />
+            <AttachmentInput ref={fileInputRef} onSelect={setAttachmentFile} />
           </label>
         </div>
       ),

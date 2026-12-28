@@ -10,6 +10,7 @@ import {
   getPolicyAcknowledgments,
 } from "../api/policies";
 import { getAttachmentsForEntity, uploadAttachment } from "../api/attachments";
+import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { Badge } from "../components/Badge";
 import { SignaturePad, type SignaturePadHandle } from "../components/SignaturePad";
@@ -28,7 +29,7 @@ export function PoliciesPage() {
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<AttachmentInputHandle>(null);
   const [isActing, setIsActing] = useState(false);
   const [openRosterId, setOpenRosterId] = useState<string | null>(null);
   const [roster, setRoster] = useState<PolicyAcknowledgmentDto[]>([]);
@@ -78,7 +79,7 @@ export function PoliciesPage() {
       setTitle("");
       setContent("");
       setAttachmentFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      fileInputRef.current?.clear();
       await loadPolicies();
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -177,13 +178,7 @@ export function PoliciesPage() {
             </label>
             <label className="flex flex-col gap-1 text-sm text-slate-700">
               Attachment (optional)
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="application/pdf,image/jpeg,image/png"
-                onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
-              />
+              <AttachmentInput ref={fileInputRef} onSelect={setAttachmentFile} />
             </label>
             {error && <p className="text-sm text-red-600">{error}</p>}
             <button

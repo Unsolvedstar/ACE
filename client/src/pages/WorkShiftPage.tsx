@@ -11,6 +11,7 @@ import {
   submitShiftChangeRequest,
 } from "../api/workShift";
 import { createScheduleDocument, deleteScheduleDocument, getScheduleDocuments } from "../api/scheduleDocuments";
+import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { ShiftApprovalQueue } from "../components/ShiftApprovalQueue";
 import { StatusBadge } from "../components/StatusBadge";
@@ -54,7 +55,7 @@ export function WorkShiftPage() {
   const [isPostingSchedule, setIsPostingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
   const [deletingDocumentId, setDeletingDocumentId] = useState<string | null>(null);
-  const scheduleFileInputRef = useRef<HTMLInputElement>(null);
+  const scheduleFileInputRef = useRef<AttachmentInputHandle>(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -228,7 +229,7 @@ export function WorkShiftPage() {
       }
       setScheduleTitle("");
       setScheduleFile(null);
-      if (scheduleFileInputRef.current) scheduleFileInputRef.current.value = "";
+      scheduleFileInputRef.current?.clear();
       await loadAll();
     } catch (err) {
       setScheduleError(extractErrorMessage(err));
@@ -269,13 +270,7 @@ export function WorkShiftPage() {
             </label>
             <label className="flex flex-1 min-w-[220px] flex-col gap-1 text-sm text-slate-700">
               Attachment (optional)
-              <input
-                ref={scheduleFileInputRef}
-                type="file"
-                accept="application/pdf,image/jpeg,image/png"
-                onChange={(e) => setScheduleFile(e.target.files?.[0] ?? null)}
-                className="rounded-md border border-slate-300 px-3 py-1.5 text-sm file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
-              />
+              <AttachmentInput ref={scheduleFileInputRef} onSelect={setScheduleFile} />
             </label>
             <button
               type="button"
