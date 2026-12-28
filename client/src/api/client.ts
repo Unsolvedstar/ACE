@@ -21,7 +21,8 @@ apiClient.interceptors.request.use((config) => {
 });
 
 // The renewal that is under way, if any. Requests that find the access token expired at the same
-// moment share it: the server accepts a refresh token only once, so a second renewal would fail.
+// moment share it: a refresh token is for one renewal only. The server makes an exception for a few
+// minutes, but that is for when its reply got lost.
 let renewal: Promise<boolean> | null = null;
 
 // Everything that needs the new tokens waits for the renewal, so it can't be left to wait for a

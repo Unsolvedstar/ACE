@@ -20,6 +20,9 @@ public class AuthService(
 {
     private static readonly TimeSpan RefreshTokenLifetime = TimeSpan.FromDays(14);
 
+    // How long a refresh token that has been used can be used again, see CanBeUsedAgainAsync.
+    private static readonly TimeSpan LostReplyPeriod = TimeSpan.FromMinutes(5);
+
     private const string DeactivatedMessage = "This account has been deactivated. Please contact HR.";
 
     public async Task<AuthResult<AuthResponse>> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default)
@@ -105,7 +108,7 @@ public class AuthService(
         }
 
         var (token, expiresAtUtc) = jwtTokenGenerator.GenerateToken(user.Id, user.Email!, employee);
-        var refreshToken = await IssueRefreshTokenAsync(user.Id, cancellationToken);
+        var refreshToken = await IssueRefreshTokenAsync(user.Id, replaces: null, cancellationToken);
 
         return AuthResult<AuthResponse>.Success(
             new AuthResponse(token, expiresAtUtc, employee.Id, employee.FullName, employee.Role, refreshToken));
@@ -146,7 +149,7 @@ public class AuthService(
         }
 
         var (token, expiresAtUtc) = jwtTokenGenerator.GenerateToken(user.Id, user.Email!, employee);
-        var refreshToken = await IssueRefreshTokenAsync(user.Id, cancellationToken);
+        var refreshToken = await IssueRefreshTokenAsync(user.Id, replaces: null, cancellationToken);
 
         return AuthResult<AuthResponse>.Success(
             new AuthResponse(token, expiresAtUtc, employee.Id, employee.FullName, employee.Role, refreshToken));
@@ -184,7 +187,7 @@ public class AuthService(
         var existing = await dbContext.RefreshTokens
             .FirstOrDefaultAsync(t => t.TokenHash == tokenHash, cancellationToken);
 
-        if (existing is null || !existing.IsActive)
+        if (existing is null || !(existing.IsActive || await CanBeUsedAgainAsync(existing, cancellationToken)))
         {
             return AuthResult<AuthResponse>.Failure("Invalid or expired refresh token.");
         }
@@ -206,12 +209,8 @@ public class AuthService(
             return AuthResult<AuthResponse>.Failure(DeactivatedMessage);
         }
 
-        // Rotate: revoke the presented token and issue a fresh one, so a stolen refresh token
-        // can only be replayed once before this legitimate client's next refresh invalidates it.
-        existing.RevokedAtUtc = DateTime.UtcNow;
-
         var (newAccessToken, expiresAtUtc) = jwtTokenGenerator.GenerateToken(user.Id, user.Email!, employee);
-        var newRefreshToken = await IssueRefreshTokenAsync(user.Id, cancellationToken);
+        var newRefreshToken = await IssueRefreshTokenAsync(user.Id, replaces: existing, cancellationToken);
 
         return AuthResult<AuthResponse>.Success(
             new AuthResponse(newAccessToken, expiresAtUtc, employee.Id, employee.FullName, employee.Role, newRefreshToken));
@@ -221,24 +220,54 @@ public class AuthService(
     {
         var tokenHash = HashToken(request.RefreshToken);
         var existing = await dbContext.RefreshTokens.FirstOrDefaultAsync(t => t.TokenHash == tokenHash, cancellationToken);
-        if (existing is not null && existing.RevokedAtUtc is null)
+        if (existing is null)
         {
-            existing.RevokedAtUtc = DateTime.UtcNow;
-            await dbContext.SaveChangesAsync(cancellationToken);
+            return;
         }
+
+        // A client that never received its new token signs out with the old one. The session goes on
+        // under the new one, so that has to end too.
+        var stillOpen = await dbContext.RefreshTokens
+            .Where(t => (t.Id == existing.Id || t.Id == existing.ReplacedByTokenId) && t.RevokedAtUtc == null)
+            .ToListAsync(cancellationToken);
+
+        foreach (var token in stillOpen)
+        {
+            token.RevokedAtUtc = DateTime.UtcNow;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task<string> IssueRefreshTokenAsync(Guid userId, CancellationToken cancellationToken)
+    // A refresh token is meant to be used once, so that a stolen one is soon worthless. But if the reply
+    // to a renewal gets lost, the client still has only its old token, and would be signed out for no
+    // fault of its own. So for a few minutes the old one keeps working, until the new one is used or
+    // signed out.
+    private async Task<bool> CanBeUsedAgainAsync(RefreshToken token, CancellationToken cancellationToken) =>
+        token.ExpiresAtUtc > DateTime.UtcNow
+        && token.RevokedAtUtc > DateTime.UtcNow - LostReplyPeriod
+        && await dbContext.RefreshTokens.AnyAsync(
+            t => t.Id == token.ReplacedByTokenId && t.RevokedAtUtc == null, cancellationToken);
+
+    private async Task<string> IssueRefreshTokenAsync(
+        Guid userId, RefreshToken? replaces, CancellationToken cancellationToken)
     {
         var rawToken = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-
-        dbContext.RefreshTokens.Add(new RefreshToken
+        var token = new RefreshToken
         {
             Id = Guid.NewGuid(),
             UserId = userId,
             TokenHash = HashToken(rawToken),
             ExpiresAtUtc = DateTime.UtcNow.Add(RefreshTokenLifetime),
-        });
+        };
+        dbContext.RefreshTokens.Add(token);
+
+        if (replaces is not null)
+        {
+            // The time of its first use stays, so that using it again doesn't buy it more time.
+            replaces.RevokedAtUtc ??= DateTime.UtcNow;
+            replaces.ReplacedByTokenId = token.Id;
+        }
 
         await dbContext.SaveChangesAsync(cancellationToken);
 

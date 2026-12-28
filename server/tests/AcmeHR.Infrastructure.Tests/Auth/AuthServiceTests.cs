@@ -3,6 +3,7 @@ using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Auth;
 using AcmeHR.Infrastructure.Identity;
+using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -21,6 +22,23 @@ public class AuthServiceTests
     }));
 
     private static INotificationService CreateNotificationService() => Mock.Of<INotificationService>();
+
+    private static async Task<(AuthService Service, string RefreshToken)> SignInAsync(ApplicationDbContext dbContext)
+    {
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var user = new AppUser { Id = employee.UserId, Email = "miner@example.com", UserName = "miner@example.com" };
+
+        var userManager = MockUserManagerFactory.Create();
+        userManager.Setup(m => m.FindByEmailAsync(user.Email)).ReturnsAsync(user);
+        userManager.Setup(m => m.FindByIdAsync(user.Id.ToString())).ReturnsAsync(user);
+        userManager.Setup(m => m.CheckPasswordAsync(user, It.IsAny<string>())).ReturnsAsync(true);
+        userManager.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
+
+        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var login = await service.LoginAsync(new LoginRequest(user.Email, "correct-password"));
+
+        return (service, login.Value!.RefreshToken);
+    }
 
     [Fact]
     public async Task Login_LockedOutAccount_FailsWithoutCheckingPassword()
@@ -136,6 +154,88 @@ public class AuthServiceTests
 
         Assert.False(result.Succeeded);
         Assert.Null(result.Value);
+    }
+
+    [Fact]
+    public async Task Refresh_WhenTheReplyGotLost_WorksAgainWithTheSameToken()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var (service, token) = await SignInAsync(dbContext);
+
+        var lost = await service.RefreshAsync(new RefreshTokenRequest(token));
+        var again = await service.RefreshAsync(new RefreshTokenRequest(token));
+
+        Assert.True(again.Succeeded);
+
+        // Two browser tabs can renew at the same moment, and then both replies do arrive. Whichever
+        // token the browser ends up keeping has to work.
+        Assert.True((await service.RefreshAsync(new RefreshTokenRequest(lost.Value!.RefreshToken))).Succeeded);
+        Assert.True((await service.RefreshAsync(new RefreshTokenRequest(again.Value!.RefreshToken))).Succeeded);
+    }
+
+    [Fact]
+    public async Task Refresh_OnceTheNewTokenHasBeenUsed_RefusesTheOldOne()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var (service, token) = await SignInAsync(dbContext);
+
+        var renewed = await service.RefreshAsync(new RefreshTokenRequest(token));
+        Assert.True((await service.RefreshAsync(new RefreshTokenRequest(renewed.Value!.RefreshToken))).Succeeded);
+
+        Assert.False((await service.RefreshAsync(new RefreshTokenRequest(token))).Succeeded);
+    }
+
+    [Fact]
+    public async Task Refresh_AFewMinutesAfterItsFirstUse_RefusesTheOldToken()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var (service, token) = await SignInAsync(dbContext);
+        await service.RefreshAsync(new RefreshTokenRequest(token));
+
+        var oldToken = dbContext.RefreshTokens.Single(t => t.RevokedAtUtc != null);
+        oldToken.RevokedAtUtc = oldToken.RevokedAtUtc!.Value.AddMinutes(-4);
+        dbContext.SaveChanges();
+        Assert.True((await service.RefreshAsync(new RefreshTokenRequest(token))).Succeeded);
+
+        // Six minutes after its first use. Using it in between must not have bought it more time.
+        oldToken.RevokedAtUtc = oldToken.RevokedAtUtc!.Value.AddMinutes(-2);
+        dbContext.SaveChanges();
+        Assert.False((await service.RefreshAsync(new RefreshTokenRequest(token))).Succeeded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Refresh_AnExpiredToken_IsRefused(bool wasJustUsed)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var (service, token) = await SignInAsync(dbContext);
+        var stored = dbContext.RefreshTokens.Single();
+        if (wasJustUsed)
+        {
+            await service.RefreshAsync(new RefreshTokenRequest(token));
+        }
+
+        stored.ExpiresAtUtc = DateTime.UtcNow.AddSeconds(-1);
+        dbContext.SaveChanges();
+
+        Assert.False((await service.RefreshAsync(new RefreshTokenRequest(token))).Succeeded);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Logout_EndsBothTheNewTokenAndTheOneItReplaced(bool newTokenArrived)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var (service, oldToken) = await SignInAsync(dbContext);
+        var newToken = (await service.RefreshAsync(new RefreshTokenRequest(oldToken))).Value!.RefreshToken;
+
+        // Without the new token, the old one is all the app has to sign out with.
+        await service.LogoutAsync(new LogoutRequest(newTokenArrived ? newToken : oldToken));
+
+        Assert.False((await service.RefreshAsync(new RefreshTokenRequest(oldToken))).Succeeded);
+        Assert.False((await service.RefreshAsync(new RefreshTokenRequest(newToken))).Succeeded);
     }
 
     [Fact]
