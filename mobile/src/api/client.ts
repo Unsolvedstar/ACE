@@ -1,4 +1,4 @@
-import axios from "axios";
+import axios, { type InternalAxiosRequestConfig } from "axios";
 import * as SecureStore from "expo-secure-store";
 
 export const TOKEN_STORAGE_KEY = "acmehr.accessToken";
@@ -23,7 +23,23 @@ export const apiClient = axios.create({
   baseURL: process.env.EXPO_PUBLIC_API_BASE_URL,
 });
 
-apiClient.interceptors.request.use(async (config) => {
+type RequestConfig = InternalAxiosRequestConfig & { _session?: number; _retry?: boolean };
+
+// Goes up whenever someone signs in or out. Phones get shared, and an answer can still be on its way
+// when the next person is already using this one. The tokens on the phone are theirs by then.
+let currentSession = 0;
+
+export function startNewSession() {
+  currentSession += 1;
+}
+
+// To the caller this is the same as getting no answer: there was nothing wrong with the request itself.
+function checkSameSession(session: number | undefined) {
+  if (session !== currentSession) throw new axios.CanceledError("Signed out before this was finished.");
+}
+
+apiClient.interceptors.request.use(async (config: RequestConfig) => {
+  config._session = currentSession;
   const token = await SecureStore.getItemAsync(TOKEN_STORAGE_KEY);
   if (token) {
     config.headers.Authorization = `Bearer ${token}`;
@@ -50,6 +66,7 @@ function renewSession(): Promise<boolean> {
 // False means the session is over and the user has to sign in again. If the server couldn't be reached
 // or was too busy, the session isn't over: this throws, and the request fails as it does when offline.
 async function requestNewTokens(): Promise<boolean> {
+  const session = currentSession;
   const refreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_STORAGE_KEY);
   if (refreshToken) {
     try {
@@ -58,6 +75,7 @@ async function requestNewTokens(): Promise<boolean> {
         { refreshToken },
         { timeout: RENEWAL_TIMEOUT_MS },
       );
+      checkSameSession(session);
       await SecureStore.setItemAsync(TOKEN_STORAGE_KEY, data.accessToken);
       await SecureStore.setItemAsync(REFRESH_TOKEN_STORAGE_KEY, data.refreshToken);
       return true;
@@ -66,6 +84,7 @@ async function requestNewTokens(): Promise<boolean> {
       // The server refused. Handled below, the same as having no refresh token at all.
     }
   }
+  checkSameSession(session);
   notifySessionExpired();
   return false;
 }
@@ -81,13 +100,15 @@ export function isTemporaryFailure(error: unknown): boolean {
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
-    const originalRequest = error.config as (typeof error.config & { _retry?: boolean }) | undefined;
+    const originalRequest = error.config as RequestConfig | undefined;
 
     const isAuthEndpoint = originalRequest?.url?.startsWith("/auth/");
     if (!axios.isAxiosError(error) || error.response?.status !== 401 || !originalRequest || originalRequest._retry || isAuthEndpoint) {
       return Promise.reject(error);
     }
 
+    // Otherwise it would be sent again in the name of the next person.
+    checkSameSession(originalRequest._session);
     originalRequest._retry = true;
 
     if (!(await renewSession())) {

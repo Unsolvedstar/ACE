@@ -2,7 +2,13 @@ import { createContext, useContext, useEffect, useMemo, useState, type ReactNode
 import * as SecureStore from "expo-secure-store";
 import { useQueryClient } from "@tanstack/react-query";
 import { login as loginRequest, logout as logoutRequest } from "../api/auth";
-import { onSessionExpired, REFRESH_TOKEN_STORAGE_KEY, SESSION_STORAGE_KEY, TOKEN_STORAGE_KEY } from "../api/client";
+import {
+  onSessionExpired,
+  REFRESH_TOKEN_STORAGE_KEY,
+  SESSION_STORAGE_KEY,
+  startNewSession,
+  TOKEN_STORAGE_KEY,
+} from "../api/client";
 import type { LoginRequest, Session } from "../types/auth";
 
 interface AuthContextValue {
@@ -40,6 +46,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   useEffect(() => onSessionExpired(() => void clearSession()), []);
 
   async function clearSession() {
+    startNewSession();
     await SecureStore.deleteItemAsync(TOKEN_STORAGE_KEY);
     await SecureStore.deleteItemAsync(REFRESH_TOKEN_STORAGE_KEY);
     await SecureStore.deleteItemAsync(SESSION_STORAGE_KEY);
@@ -61,6 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           role: auth.role,
           expiresAtUtc: auth.expiresAtUtc,
         };
+        startNewSession();
         await SecureStore.setItemAsync(TOKEN_STORAGE_KEY, auth.accessToken);
         await SecureStore.setItemAsync(REFRESH_TOKEN_STORAGE_KEY, auth.refreshToken);
         await SecureStore.setItemAsync(SESSION_STORAGE_KEY, JSON.stringify(nextSession));
@@ -69,11 +77,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       async signOut() {
         const refreshToken = await SecureStore.getItemAsync(REFRESH_TOKEN_STORAGE_KEY);
         if (refreshToken) {
-          try {
-            await logoutRequest(refreshToken);
-          } catch {
-            // Best-effort server-side revocation; local sign-out proceeds regardless.
-          }
+          // Best-effort server-side revocation. It isn't waited for: on a dead connection there may never
+          // be an answer, and the person would leave a shared phone thinking that they had signed out.
+          logoutRequest(refreshToken).catch(() => {});
         }
         await clearSession();
       },

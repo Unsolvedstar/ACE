@@ -14,14 +14,6 @@ export default function BoardListScreen() {
     queryFn: getMyBoards,
   });
 
-  if (isLoading) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator />
-      </View>
-    );
-  }
-
   return (
     <View style={styles.container}>
       <Stack.Screen
@@ -48,7 +40,10 @@ export default function BoardListScreen() {
         keyExtractor={(item) => item.id}
         refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={refetch} />}
         contentContainerStyle={data?.length ? undefined : styles.emptyList}
-        ListEmptyComponent={<Text style={styles.emptyText}>No boards yet. Create one to get started.</Text>}
+        // Not a screen of its own: on a dead connection this can take forever, and the buttons have to work.
+        ListEmptyComponent={
+          isLoading ? <ActivityIndicator /> : <Text style={styles.emptyText}>No boards yet. Create one to get started.</Text>
+        }
         renderItem={({ item }: { item: Board }) => (
           <Pressable style={styles.card} onPress={() => router.push(`/boards/${item.id}`)}>
             <Text style={styles.cardTitle}>{item.name}</Text>
@@ -69,7 +64,6 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   headerActions: { flexDirection: 'row', gap: 16 },
   headerLink: { color: colors.ink900, fontWeight: '600', fontSize: 14 },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   error: { color: colors.error, padding: 12 },
   emptyList: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
   emptyText: { color: '#888', fontSize: 15 },

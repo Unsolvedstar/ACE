@@ -31,14 +31,6 @@ export default function IncidentListScreen() {
     ...(data ?? []).map((report) => ({ kind: 'synced' as const, report })),
   ];
 
-  if (isLoading) {
-    return (
-      <View style={styles.center}>
-        <ActivityIndicator />
-      </View>
-    );
-  }
-
   return (
     <View style={styles.container}>
       <Stack.Screen options={{ title: 'Incidents & Near Miss' }} />
@@ -77,7 +69,10 @@ export default function IncidentListScreen() {
           />
         }
         contentContainerStyle={rows.length ? undefined : styles.emptyList}
-        ListEmptyComponent={<Text style={styles.emptyText}>No incidents reported yet.</Text>}
+        // Not a screen of its own: on a dead connection this can take forever, and reporting has to work.
+        ListEmptyComponent={
+          isLoading ? <ActivityIndicator /> : <Text style={styles.emptyText}>No incidents reported yet.</Text>
+        }
         renderItem={({ item }) =>
           item.kind === 'pending' ? (
             <View style={[styles.card, styles.pendingCard]}>
@@ -108,7 +103,6 @@ export default function IncidentListScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   error: { color: colors.error, padding: 12 },
   emptyList: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
   emptyText: { color: '#888', fontSize: 15 },
