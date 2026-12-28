@@ -1,6 +1,5 @@
 import { File, FileMode } from "expo-file-system";
 import type { ImagePickerAsset } from "expo-image-picker";
-import type { IncidentPhoto } from "./incidentQueue";
 
 // The server's limit of 10 MB is for the request as a whole, which is a little larger than the photo.
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024 - 4096;
@@ -24,13 +23,14 @@ function readFormat(file: File) {
 }
 
 // Gets a photo that was just picked ready to be sent, or returns null if the server wouldn't accept it.
-// It has to be checked now: later, when it is sent, there may be nobody left to choose another one.
-export function toIncidentPhoto(asset: ImagePickerAsset): IncidentPhoto | null {
+// An incident's photo has to be checked right away: later, when it is sent, there may be nobody left to
+// choose another one. The prefix is for photos that come without a name.
+export function toSendablePhoto(asset: ImagePickerAsset, prefix: string) {
   try {
     const file = new File(asset.uri);
     const format = readFormat(file);
     if (!format || file.size > MAX_PHOTO_BYTES) return null;
-    const name = (asset.fileName ?? `incident-${Date.now()}`).replace(/\.\w+$/, "").slice(0, 200);
+    const name = (asset.fileName ?? `${prefix}-${Date.now()}`).replace(/\.\w+$/, "").slice(0, 200);
     return { uri: asset.uri, name: `${name}.${format.extension}`, type: format.type };
   } catch {
     return null; // It can't even be read.

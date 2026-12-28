@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getBoardTask, changeTaskStatus } from '../../../../../src/api/tasks';
 import { getTaskAttachments, uploadTaskProof } from '../../../../../src/api/attachments';
 import { extractErrorMessage } from '../../../../../src/api/client';
+import { toSendablePhoto } from '../../../../../src/offline/pickedPhoto';
 import { BoardTaskStatus, BoardTaskStatusLabels } from '../../../../../src/types/boards';
 import { colors } from '../../../../../src/theme/colors';
 
@@ -32,8 +33,8 @@ export default function TaskDetailScreen() {
 
   const uploadMutation = useMutation({
     mutationFn: uploadProof,
+    onMutate: () => setUploadError(null),
     onSuccess: async () => {
-      setUploadError(null);
       await queryClient.invalidateQueries({ queryKey: ['attachments', taskId] });
     },
     onError: (err) => setUploadError(extractErrorMessage(err)),
@@ -42,24 +43,27 @@ export default function TaskDetailScreen() {
   async function uploadProof() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      throw new Error('Photo library permission is required to attach proof of work.');
+      setUploadError('Photo library permission is required to attach proof of work.');
+      return;
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 0.7,
+      // Otherwise an iPhone hands over its photos as HEIC, which the server doesn't accept.
+      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
     });
 
     if (result.canceled || result.assets.length === 0) {
       return;
     }
 
-    const asset = result.assets[0];
-    return uploadTaskProof(taskId, {
-      uri: asset.uri,
-      name: asset.fileName ?? `proof-${Date.now()}.jpg`,
-      type: asset.mimeType ?? 'image/jpeg',
-    });
+    const photo = toSendablePhoto(result.assets[0], 'proof');
+    if (!photo) {
+      setUploadError('Only JPEG and PNG photos of up to 10 MB can be sent. Please choose another one.');
+      return;
+    }
+    return uploadTaskProof(taskId, photo);
   }
 
   if (task.isLoading) {

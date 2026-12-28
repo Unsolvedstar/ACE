@@ -7,7 +7,7 @@ import { extractErrorMessage, isNetworkError } from '../../../src/api/client';
 import { submitIncidentReport } from '../../../src/api/incidents';
 import { useIncidentSync } from '../../../src/offline/IncidentSyncContext';
 import type { IncidentPhoto } from '../../../src/offline/incidentQueue';
-import { toIncidentPhoto } from '../../../src/offline/pickedPhoto';
+import { toSendablePhoto } from '../../../src/offline/pickedPhoto';
 import { IncidentSeverity, IncidentSeverityLabels, type IncidentReportDto } from '../../../src/types/incidents';
 import { colors } from '../../../src/theme/colors';
 
@@ -48,7 +48,7 @@ export default function CreateIncidentScreen() {
 
   function attachPicked(result: ImagePicker.ImagePickerResult) {
     if (result.canceled || result.assets.length === 0) return;
-    const picked = toIncidentPhoto(result.assets[0]);
+    const picked = toSendablePhoto(result.assets[0], 'incident');
     if (picked) {
       setPhoto(picked);
     } else {
