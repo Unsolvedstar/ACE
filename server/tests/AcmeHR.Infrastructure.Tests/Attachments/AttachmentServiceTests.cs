@@ -4,7 +4,9 @@ using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Attachments;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Moq;
 using Xunit;
 
 namespace AcmeHR.Infrastructure.Tests.Attachments;
@@ -15,7 +17,7 @@ public class AttachmentServiceTests
         new(dbContext, new LocalFileStorage(Options.Create(new FileStorageSettings
         {
             UploadsRootPath = Path.Combine(Path.GetTempPath(), "acmehr-attachment-tests", Guid.NewGuid().ToString()),
-        })));
+        })), NullLogger<AttachmentService>.Instance);
 
     private static UploadAttachmentRequest ValidPdf() =>
         new("evidence.pdf", "application/pdf", [1, 2, 3, 4]);
@@ -322,5 +324,110 @@ public class AttachmentServiceTests
         await service.UploadAsync(AttachmentEntityType.Policy, policy.Id, hr.Id, ValidPdf());
 
         Assert.Equal(2, dbContext.Attachments.Count());
+    }
+
+    // Everyone on the board can see, edit and complete its tasks.
+    [Fact]
+    public async Task TaskFiles_AreForEveryoneOnTheBoard_AndNobodyElse()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var assignee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var member = dbContext.AddEmployee(EmployeeRole.Employee);
+        var stranger = dbContext.AddEmployee(EmployeeRole.HR);
+        var board = new Board { Id = Guid.NewGuid(), Name = "Site Safety Board", OwnerEmployeeId = owner.Id };
+        var task = new BoardTask
+        {
+            Id = Guid.NewGuid(), BoardId = board.Id, Title = "Inspect conveyor belt",
+            AssigneeEmployeeId = assignee.Id, CreatedByEmployeeId = owner.Id,
+        };
+        dbContext.Boards.Add(board);
+        dbContext.BoardTasks.Add(task);
+        dbContext.BoardMembers.AddRange(new[] { owner, assignee, member }.Select(
+            m => new BoardMember { Id = Guid.NewGuid(), BoardId = board.Id, EmployeeId = m.Id }));
+        dbContext.SaveChanges();
+        var service = CreateService(dbContext);
+
+        foreach (var person in new[] { owner, assignee, member })
+        {
+            Assert.True((await service.UploadAsync(AttachmentEntityType.BoardTask, task.Id, person.Id, ValidPdf())).Succeeded);
+        }
+
+        var files = (await service.GetForEntityAsync(AttachmentEntityType.BoardTask, task.Id, member.Id)).Value!;
+        Assert.Equal(3, files.Count);
+        Assert.True((await service.DownloadAsync(files[0].Id, member.Id)).Succeeded);
+
+        Assert.False((await service.UploadAsync(AttachmentEntityType.BoardTask, task.Id, stranger.Id, ValidPdf())).Succeeded);
+        Assert.False((await service.GetForEntityAsync(AttachmentEntityType.BoardTask, task.Id, stranger.Id)).Succeeded);
+        Assert.False((await service.DownloadAsync(files[0].Id, stranger.Id)).Succeeded);
+    }
+
+    // What follows the last full stop in a name isn't always an extension, and can be longer than its column.
+    [Theory]
+    [InlineData("Report v1.2 final version of the signed document", "application/pdf", ".pdf")]
+    [InlineData("scan", "image/jpeg", ".jpg")]
+    [InlineData("photo.jpeg", "IMAGE/PNG", ".png")]
+    public async Task Upload_IsStoredUnderAnExtensionThatFitsItsType(string fileName, string contentType, string extension)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+        var incident = AddIncident(dbContext, reporter.Id);
+
+        var result = await CreateService(dbContext).UploadAsync(
+            AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, new UploadAttachmentRequest(fileName, contentType, [1]));
+
+        Assert.Equal(fileName, result.Value!.FileName);
+        Assert.Matches($"^[0-9a-f-]{{36}}\\{extension}$", dbContext.Attachments.Single().StoredFileName);
+    }
+
+    [Fact]
+    public async Task Upload_WithAVeryLongName_ShortensItButKeepsTheExtension()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+        var incident = AddIncident(dbContext, reporter.Id);
+        var service = CreateService(dbContext);
+        async Task<string> UploadAsync(string fileName) => (await service.UploadAsync(
+            AttachmentEntityType.IncidentReport, incident.Id, reporter.Id,
+            new UploadAttachmentRequest(fileName, "application/pdf", [1]))).Value!.FileName;
+
+        Assert.Equal(new string('a', 251) + ".pdf", await UploadAsync(new string('a', 251) + ".pdf"));
+        Assert.Equal(new string('a', 250) + "….pdf", await UploadAsync(new string('a', 300) + ".pdf"));
+        Assert.Equal("a." + new string('b', 252) + "…", await UploadAsync("a." + new string('b', 300)));
+    }
+
+    [Fact]
+    public async Task DeleteForEntity_DeletesTheRecordsEvenIfAFileCannotBeDeleted()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var reporter = dbContext.AddEmployee(EmployeeRole.Employee);
+        var incident = AddIncident(dbContext, reporter.Id);
+        var other = AddIncident(dbContext, reporter.Id);
+        var storage = new Mock<IFileStorage>();
+        storage.Setup(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ThrowsAsync(new IOException("The disk is full."));
+        var service = TestServices.Attachments(dbContext, storage.Object);
+        await service.UploadAsync(AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, ValidPdf());
+        await service.UploadAsync(AttachmentEntityType.IncidentReport, incident.Id, reporter.Id, Photo());
+        await service.UploadAsync(AttachmentEntityType.IncidentReport, other.Id, reporter.Id, Photo());
+
+        await service.DeleteForEntityAsync(AttachmentEntityType.IncidentReport, incident.Id);
+
+        Assert.Equal(other.Id, Assert.Single(dbContext.Attachments).EntityId);
+        storage.Verify(s => s.DeleteAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task LocalFileStorage_DeletesAFile_AndDoesNotMindIfItIsGoneAlready()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "acmehr-attachment-tests", Guid.NewGuid().ToString());
+        var storage = new LocalFileStorage(Options.Create(new FileStorageSettings { UploadsRootPath = folder }));
+        await storage.SaveAsync("a.pdf", [1], "application/pdf");
+        await storage.SaveAsync("b.pdf", [2], "application/pdf");
+
+        await storage.DeleteAsync("a.pdf");
+        await storage.DeleteAsync("a.pdf");
+
+        Assert.Null(await storage.ReadAsync("a.pdf"));
+        Assert.Equal([2], await storage.ReadAsync("b.pdf"));
     }
 }

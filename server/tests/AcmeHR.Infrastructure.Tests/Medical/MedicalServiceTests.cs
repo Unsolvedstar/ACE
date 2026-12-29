@@ -70,4 +70,19 @@ public class MedicalServiceTests
 
         Assert.False(result.Succeeded);
     }
+
+    [Fact]
+    public async Task Record_EmployeeNumberInAnotherCase_FindsTheSamePerson()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var nurse = dbContext.AddEmployee(EmployeeRole.Medical);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee, "EMP-1");
+        var service = new MedicalService(dbContext);
+
+        var result = await service.RecordAsync(nurse.Id, new RecordMedicalExaminationRequest(
+            "emp-1", new DateOnly(2026, 8, 1), new DateOnly(2027, 8, 1), FitnessStatus.Fit, null, null));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(employee.Id, result.Value!.EmployeeId);
+    }
 }

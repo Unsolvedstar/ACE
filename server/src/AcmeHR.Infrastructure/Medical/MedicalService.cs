@@ -2,6 +2,7 @@ using AcmeHR.Application.Common;
 using AcmeHR.Application.Medical;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -18,8 +19,7 @@ public class MedicalService(ApplicationDbContext dbContext) : IMedicalService
             return Result<MedicalExaminationDto>.Failure("Employee profile not found.");
         }
 
-        var recipient = await dbContext.Employees
-            .FirstOrDefaultAsync(e => e.EmployeeNumber == request.EmployeeNumber, cancellationToken);
+        var recipient = await dbContext.Employees.FindByNumberAsync(request.EmployeeNumber, cancellationToken);
         if (recipient is null)
         {
             return Result<MedicalExaminationDto>.Failure($"No employee found with number '{request.EmployeeNumber}'.");

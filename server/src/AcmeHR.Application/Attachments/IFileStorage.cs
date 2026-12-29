@@ -11,4 +11,7 @@ public interface IFileStorage
     Task SaveAsync(string storageKey, byte[] content, string contentType, CancellationToken cancellationToken = default);
 
     Task<byte[]?> ReadAsync(string storageKey, CancellationToken cancellationToken = default);
+
+    /// <summary>Does nothing if the file is already gone.</summary>
+    Task DeleteAsync(string storageKey, CancellationToken cancellationToken = default);
 }

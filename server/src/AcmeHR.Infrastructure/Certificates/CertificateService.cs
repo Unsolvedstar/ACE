@@ -2,6 +2,7 @@ using AcmeHR.Application.Certificates;
 using AcmeHR.Application.Common;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -20,8 +21,7 @@ public class CertificateService(ApplicationDbContext dbContext) : ICertificateSe
             return Result<CertificateDto>.Failure("Employee profile not found.");
         }
 
-        var recipient = await dbContext.Employees
-            .FirstOrDefaultAsync(e => e.EmployeeNumber == request.EmployeeNumber, cancellationToken);
+        var recipient = await dbContext.Employees.FindByNumberAsync(request.EmployeeNumber, cancellationToken);
         if (recipient is null)
         {
             return Result<CertificateDto>.Failure($"No employee found with number '{request.EmployeeNumber}'.");

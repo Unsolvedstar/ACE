@@ -164,4 +164,21 @@ public class LegalAppointmentServiceTests
 
         Assert.False(result.Succeeded);
     }
+
+    [Fact]
+    public async Task Notifications_NameTheAppointmentInWords()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new LegalAppointmentService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(employee.Id, Appointment(Today.AddYears(1)));
+
+        await service.ReviewAsync(submitted.Value!.Id, safetyOfficer.Id, new ReviewLegalAppointmentRequest(true, null));
+        await service.RevokeAsync(submitted.Value.Id, new RevokeLegalAppointmentRequest("No longer required"));
+
+        Assert.Equal(
+            ["Your Competent Person appointment was approved.", "Your Competent Person appointment has been revoked."],
+            dbContext.Notifications.OrderBy(n => n.CreatedAtUtc).Select(n => n.Message));
+    }
 }

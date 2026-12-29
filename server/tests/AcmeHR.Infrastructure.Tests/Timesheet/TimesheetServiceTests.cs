@@ -153,4 +153,65 @@ public class TimesheetServiceTests
 
         Assert.False(result.Succeeded);
     }
+
+    [Fact]
+    public async Task SubmitCorrection_InTheFuture_Fails()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = CreateService(dbContext);
+        var entry = (await service.ClockInAsync(employee.Id)).Value!;
+        async Task<string?> RefusalAsync(DateTime? clockIn, DateTime? clockOut) => (await service.SubmitCorrectionAsync(
+            employee.Id, new SubmitTimesheetCorrectionRequest(entry.Id, clockIn, clockOut, "Reason"))).Error;
+
+        Assert.Equal("A corrected time can't be in the future.", await RefusalAsync(null, DateTime.UtcNow.AddHours(3)));
+        Assert.Equal("A corrected time can't be in the future.", await RefusalAsync(DateTime.UtcNow.AddHours(3), null));
+        // The clock of their phone may run a little ahead of the server's.
+        Assert.Null(await RefusalAsync(null, DateTime.UtcNow.AddMinutes(2)));
+    }
+
+    // The employee can clock out while their correction is still waiting for a decision.
+    [Fact]
+    public async Task ReviewCorrection_ThatNoLongerFitsTheEntry_IsRefused()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var service = CreateService(dbContext);
+        var entry = (await service.ClockInAsync(employee.Id)).Value!;
+        var stored = (await dbContext.TimesheetEntries.FindAsync(entry.Id))!;
+        stored.ClockInUtc = DateTime.UtcNow.AddHours(-8);
+        await dbContext.SaveChangesAsync();
+        var submitted = await service.SubmitCorrectionAsync(
+            employee.Id, new SubmitTimesheetCorrectionRequest(entry.Id, DateTime.UtcNow.AddHours(-2), null, "Started later"));
+        stored.ClockOutUtc = DateTime.UtcNow.AddHours(-3);
+        await dbContext.SaveChangesAsync();
+
+        var approved = await service.ReviewCorrectionAsync(
+            submitted.Value!.Id, manager.Id, new ReviewTimesheetCorrectionRequest(true, null));
+        Assert.StartsWith("The timesheet entry has changed since", approved.Error);
+
+        var rejected = await service.ReviewCorrectionAsync(
+            submitted.Value.Id, manager.Id, new ReviewTimesheetCorrectionRequest(false, "Please send it again"));
+        Assert.Equal(TimesheetCorrectionStatus.Rejected, rejected.Value!.Status);
+    }
+
+    // There is no page for timesheets, so a link would lead to "page not found".
+    [Fact]
+    public async Task ReviewCorrection_TellsTheEmployeeWithoutSendingThemAnywhere()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var service = CreateService(dbContext);
+        var entry = (await service.ClockInAsync(employee.Id)).Value!;
+        var submitted = await service.SubmitCorrectionAsync(
+            employee.Id, new SubmitTimesheetCorrectionRequest(entry.Id, entry.ClockInUtc.AddHours(-1), null, "Reason"));
+
+        await service.ReviewCorrectionAsync(submitted.Value!.Id, manager.Id, new ReviewTimesheetCorrectionRequest(true, null));
+
+        var notification = Assert.Single(dbContext.Notifications);
+        Assert.Equal("Your timesheet correction request was approved.", notification.Message);
+        Assert.Null(notification.Link);
+    }
 }

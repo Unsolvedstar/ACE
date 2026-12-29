@@ -99,4 +99,24 @@ public class PpeServiceTests
 
         Assert.False(result.Succeeded);
     }
+
+    [Fact]
+    public async Task Notifications_NameTheItemInWords()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new PpeService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(employee.Id, new SubmitPpeRequest(PpeItemType.SafetyBoots, "9", 1, "Worn out"));
+
+        await service.ReviewAsync(submitted.Value!.Id, safetyOfficer.Id, new ReviewPpeRequest(true, null));
+        await service.MarkIssuedAsync(submitted.Value.Id, safetyOfficer.Id);
+
+        Assert.Equal(
+            [
+                "Your PPE request (Safety Boots x1) was approved and is awaiting issue.",
+                "Your PPE request (Safety Boots x1) has been issued.",
+            ],
+            dbContext.Notifications.OrderBy(n => n.CreatedAtUtc).Select(n => n.Message));
+    }
 }

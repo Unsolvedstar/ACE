@@ -69,4 +69,38 @@ public class CertificateServiceTests
 
         Assert.False(result.Succeeded);
     }
+
+    [Fact]
+    public async Task Issue_EmployeeNumberInAnotherCase_FindsTheSamePerson()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee, "EMP-1");
+        var service = new CertificateService(dbContext);
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var result = await service.IssueAsync(hr.Id, new IssueCertificateRequest(" emp-1", "First Aid", today, today.AddDays(200), null));
+
+        Assert.True(result.Succeeded, result.Error);
+        Assert.Equal(employee.Id, result.Value!.EmployeeId);
+    }
+
+    // Both can exist in a database from before the case stopped mattering.
+    [Fact]
+    public async Task Issue_TwoNumbersThatDifferOnlyInCase_TakesTheOneSpelledTheSame()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var upper = dbContext.AddEmployee(EmployeeRole.Employee, "EMP-1");
+        var lower = dbContext.AddEmployee(EmployeeRole.Employee, "emp-1");
+        var service = new CertificateService(dbContext);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+
+        foreach (var employee in new[] { upper, lower })
+        {
+            var result = await service.IssueAsync(
+                hr.Id, new IssueCertificateRequest(employee.EmployeeNumber, "First Aid", today, today.AddDays(200), null));
+            Assert.Equal(employee.Id, result.Value!.EmployeeId);
+        }
+    }
 }

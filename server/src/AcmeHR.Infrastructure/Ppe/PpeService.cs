@@ -3,6 +3,7 @@ using AcmeHR.Application.Notifications;
 using AcmeHR.Application.Ppe;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -108,8 +109,8 @@ public class PpeService(ApplicationDbContext dbContext, INotificationService not
         await notificationService.CreateAsync(
             entity.EmployeeId,
             review.Approve
-                ? $"Your PPE request ({entity.ItemType} x{entity.Quantity}) was approved and is awaiting issue."
-                : $"Your PPE request ({entity.ItemType} x{entity.Quantity}) was rejected.",
+                ? $"Your PPE request ({entity.ItemType.ToWords()} x{entity.Quantity}) was approved and is awaiting issue."
+                : $"Your PPE request ({entity.ItemType.ToWords()} x{entity.Quantity}) was rejected.",
             "/ppe",
             cancellationToken);
 
@@ -140,7 +141,7 @@ public class PpeService(ApplicationDbContext dbContext, INotificationService not
 
         await notificationService.CreateAsync(
             entity.EmployeeId,
-            $"Your PPE request ({entity.ItemType} x{entity.Quantity}) has been issued.",
+            $"Your PPE request ({entity.ItemType.ToWords()} x{entity.Quantity}) has been issued.",
             "/ppe",
             cancellationToken);
 

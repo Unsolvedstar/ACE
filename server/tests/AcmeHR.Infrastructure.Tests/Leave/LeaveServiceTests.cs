@@ -38,7 +38,7 @@ public class LeaveServiceTests
     }
 
     [Fact]
-    public async Task GetPendingLineManagerApprovals_NoDirectReports_StillReturnsSiteWideFallback()
+    public async Task GetPendingLineManagerApprovals_NoDirectReports_StillReturnsThoseOfTheirSite()
     {
         using var dbContext = TestDbContextFactory.Create();
         var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
@@ -145,5 +145,49 @@ public class LeaveServiceTests
         var signedDocument = await service.GenerateSignedDocumentAsync(submitted.Value.Id, employee.Id);
         Assert.True(signedDocument.Succeeded);
         Assert.NotEmpty(signedDocument.Value!);
+    }
+
+    // Only an approval ends up on the leave form, so only that has to be signed.
+    [Fact]
+    public async Task Review_NeedsASignatureToApproveButNotToReject()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = new LeaveService(dbContext, new NotificationService(dbContext));
+        async Task<Guid> SubmitAsync() => (await service.SubmitAsync(employee.Id, new SubmitLeaveRequest(
+            LeaveType.Annual, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 3), "Trip", "0820000000"))).Value!.Id;
+        var approval = new ReviewLeaveRequest(true, null, null);
+        var rejection = new ReviewLeaveRequest(false, "Too short notice", null);
+
+        var first = await SubmitAsync();
+        Assert.Equal("Please sign to approve this request.", (await service.LineManagerReviewAsync(first, manager.Id, approval)).Error);
+        Assert.Equal(LeaveRequestStatus.Rejected, (await service.LineManagerReviewAsync(first, manager.Id, rejection)).Value!.Status);
+
+        var second = await SubmitAsync();
+        await service.LineManagerReviewAsync(second, manager.Id, new ReviewLeaveRequest(true, null, SamplePngBase64));
+        Assert.Equal("Please sign to approve this request.", (await service.HRReviewAsync(second, hr.Id, approval)).Error);
+        var rejected = (await service.HRReviewAsync(second, hr.Id, rejection)).Value!;
+        Assert.Equal(LeaveRequestStatus.Rejected, rejected.Status);
+        Assert.Equal("Too short notice", rejected.RejectionReason);
+    }
+
+    [Fact]
+    public async Task Notifications_NameTheKindOfLeaveInWords()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var notificationService = new NotificationService(dbContext);
+        var service = new LeaveService(dbContext, notificationService);
+        var submitted = await service.SubmitAsync(employee.Id, new SubmitLeaveRequest(
+            LeaveType.FamilyResponsibility, new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 3), "Funeral", "0820000000"));
+
+        await service.LineManagerReviewAsync(submitted.Value!.Id, manager.Id, new ReviewLeaveRequest(false, null, null));
+
+        Assert.StartsWith(
+            "Your Family Responsibility leave request (1 Sep",
+            Assert.Single(await notificationService.GetMineAsync(employee.Id)).Message);
     }
 }

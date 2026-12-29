@@ -23,6 +23,17 @@ public class LocalFileStorage(IOptions<FileStorageSettings> settings) : IFileSto
         return File.Exists(filePath) ? await File.ReadAllBytesAsync(filePath, cancellationToken) : null;
     }
 
+    public Task DeleteAsync(string storageKey, CancellationToken cancellationToken = default)
+    {
+        var filePath = Path.Combine(ResolveRootPath(), storageKey);
+        if (File.Exists(filePath))
+        {
+            File.Delete(filePath);
+        }
+
+        return Task.CompletedTask;
+    }
+
     private string ResolveRootPath() =>
         string.IsNullOrWhiteSpace(settings.Value.UploadsRootPath)
             ? Path.Combine(AppContext.BaseDirectory, "App_Data", "uploads")

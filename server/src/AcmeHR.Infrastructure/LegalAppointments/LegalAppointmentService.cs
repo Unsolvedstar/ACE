@@ -3,6 +3,7 @@ using AcmeHR.Application.LegalAppointments;
 using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -127,8 +128,8 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
         await notificationService.CreateAsync(
             entity.EmployeeId,
             review.Approve
-                ? $"Your {entity.AppointmentType} appointment was approved."
-                : $"Your {entity.AppointmentType} appointment was rejected.",
+                ? $"Your {entity.AppointmentType.ToWords()} appointment was approved."
+                : $"Your {entity.AppointmentType.ToWords()} appointment was rejected.",
             "/legal-appointments",
             cancellationToken);
 
@@ -160,7 +161,7 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
 
         await notificationService.CreateAsync(
             entity.EmployeeId,
-            $"Your {entity.AppointmentType} appointment has been revoked.",
+            $"Your {entity.AppointmentType.ToWords()} appointment has been revoked.",
             "/legal-appointments",
             cancellationToken);
 

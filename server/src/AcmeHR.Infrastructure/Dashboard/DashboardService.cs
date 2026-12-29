@@ -1,6 +1,8 @@
 using AcmeHR.Application.Dashboard;
+using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Certificates;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -13,12 +15,12 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
         var employee = await dbContext.Employees.FindAsync([employeeId], cancellationToken)
             ?? throw new InvalidOperationException("Employee profile not found.");
 
-        var pendingLeaveCount = await GetPendingLeaveCountAsync(employee.Id, employee.Role, cancellationToken);
+        var pendingLeaveCount = await GetPendingLeaveCountAsync(employee, cancellationToken);
         var incidentsThisMonth = await GetIncidentsThisMonthAsync(cancellationToken);
         var medicalCompliancePercent = await GetMedicalCompliancePercentAsync(cancellationToken);
         var trainingCompliancePercent = await GetTrainingCompliancePercentAsync(cancellationToken);
         var myKpiOverallScorePercent = await GetMyKpiOverallScorePercentAsync(employeeId, cancellationToken);
-        var recentShiftRequests = await GetRecentShiftRequestsAsync(employee.Id, employee.Role, cancellationToken);
+        var recentShiftRequests = await GetRecentShiftRequestsAsync(employee, cancellationToken);
 
         return new DashboardSummaryDto(
             pendingLeaveCount,
@@ -29,14 +31,29 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
             recentShiftRequests);
     }
 
-    private async Task<int> GetPendingLeaveCountAsync(Guid employeeId, EmployeeRole role, CancellationToken cancellationToken)
+    // For those who approve leave: how many requests are waiting for them. For everybody else: how many of
+    // their own are still waiting for someone.
+    private async Task<int> GetPendingLeaveCountAsync(Employee employee, CancellationToken cancellationToken)
     {
-        return role == EmployeeRole.LineManager
-            ? await dbContext.LeaveRequests.CountAsync(r => r.Status == LeaveRequestStatus.PendingLineManagerApproval, cancellationToken)
-            : await dbContext.LeaveRequests.CountAsync(
-                r => r.EmployeeId == employeeId
-                    && (r.Status == LeaveRequestStatus.PendingLineManagerApproval || r.Status == LeaveRequestStatus.PendingHRApproval),
-                cancellationToken);
+        var requests = dbContext.LeaveRequests;
+        switch (employee.Role)
+        {
+            case EmployeeRole.LineManager:
+                var lookedAfter = dbContext.EmployeesLookedAfterBy(employee);
+                return await requests.CountAsync(
+                    r => r.Status == LeaveRequestStatus.PendingLineManagerApproval && lookedAfter.Contains(r.EmployeeId),
+                    cancellationToken);
+
+            case EmployeeRole.HR:
+                return await requests.CountAsync(
+                    r => r.Status == LeaveRequestStatus.PendingHRApproval && r.EmployeeId != employee.Id, cancellationToken);
+
+            default:
+                return await requests.CountAsync(
+                    r => r.EmployeeId == employee.Id
+                        && (r.Status == LeaveRequestStatus.PendingLineManagerApproval || r.Status == LeaveRequestStatus.PendingHRApproval),
+                    cancellationToken);
+        }
     }
 
     private async Task<int> GetIncidentsThisMonthAsync(CancellationToken cancellationToken)
@@ -110,13 +127,19 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
     }
 
     private async Task<IReadOnlyList<RecentShiftRequestDto>> GetRecentShiftRequestsAsync(
-        Guid employeeId, EmployeeRole role, CancellationToken cancellationToken)
+        Employee employee, CancellationToken cancellationToken)
     {
-        var query = role is EmployeeRole.LineManager or EmployeeRole.HR or EmployeeRole.Executive
-            ? dbContext.ShiftChangeRequests.Include(r => r.Employee)
-            : dbContext.ShiftChangeRequests.Include(r => r.Employee).Where(r => r.EmployeeId == employeeId);
+        var lookedAfter = dbContext.EmployeesLookedAfterBy(employee);
+        var query = employee.Role switch
+        {
+            EmployeeRole.HR or EmployeeRole.Executive => dbContext.ShiftChangeRequests,
+            EmployeeRole.LineManager => dbContext.ShiftChangeRequests
+                .Where(r => r.EmployeeId == employee.Id || lookedAfter.Contains(r.EmployeeId)),
+            _ => dbContext.ShiftChangeRequests.Where(r => r.EmployeeId == employee.Id),
+        };
 
         var requests = await query
+            .Include(r => r.Employee)
             .OrderByDescending(r => r.CreatedAtUtc)
             .Take(5)
             .ToListAsync(cancellationToken);
