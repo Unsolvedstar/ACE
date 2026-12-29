@@ -8,19 +8,24 @@ import {
   downloadSignedPolicyAttachment,
   getPolicies,
   getPolicyAcknowledgments,
+  POLICY_ACKNOWLEDGED_EVENT,
 } from "../api/policies";
-import { getAttachmentsForEntity, uploadAttachment } from "../api/attachments";
+import { attachToSaved, getAttachmentsForEntity } from "../api/attachments";
 import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { Badge } from "../components/Badge";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { SignaturePad, type SignaturePadHandle } from "../components/SignaturePad";
+import { useToast } from "../components/ToastProvider";
 import { formatDateTime } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { AttachmentEntityType, type AttachmentDto } from "../types/attachment";
 import { EmployeeRole } from "../types/auth";
 import type { PolicyAcknowledgmentDto, PolicyDto } from "../types/policy";
 
 export function PoliciesPage() {
   const { session } = useAuth();
+  const { showSuccess, showError } = useToast();
   const isHR = session?.role === EmployeeRole.HR;
 
   const [policies, setPolicies] = useState<PolicyDto[]>([]);
@@ -36,20 +41,17 @@ export function PoliciesPage() {
   const [rosterAttachments, setRosterAttachments] = useState<AttachmentDto[]>([]);
   const [hasSavedSignature, setHasSavedSignature] = useState(true);
   const [signingId, setSigningId] = useState<string | null>(null);
+  const [signError, setSignError] = useState<string | null>(null);
   const signaturePadRef = useRef<SignaturePadHandle>(null);
 
-  const loadPolicies = useCallback(async () => {
-    try {
-      const data = await getPolicies();
-      setPolicies(data);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    }
-  }, []);
+  const load = useCallback(() => getPolicies().then(setPolicies), []);
+  const page = useLoad(load);
+  const { reload } = page;
 
   useEffect(() => {
-    loadPolicies();
-  }, [loadPolicies]);
+    window.addEventListener(POLICY_ACKNOWLEDGED_EVENT, reload);
+    return () => window.removeEventListener(POLICY_ACKNOWLEDGED_EVENT, reload);
+  }, [reload]);
 
   useEffect(() => {
     getSignature()
@@ -65,22 +67,19 @@ export function PoliciesPage() {
     setIsSubmitting(true);
     try {
       const policy = await createPolicy({ title, content });
-      if (attachmentFile) {
-        try {
-          await uploadAttachment(AttachmentEntityType.Policy, policy.id, attachmentFile);
-        } catch (err) {
-          setError(
-            `The policy was published, but the attachment failed to upload: ${extractErrorMessage(err)}. Attach it below.`,
-          );
-          await loadPolicies();
-          return;
-        }
-      }
+      const problem = await attachToSaved(
+        "The policy was published",
+        AttachmentEntityType.Policy,
+        policy.id,
+        attachmentFile,
+      );
       setTitle("");
       setContent("");
       setAttachmentFile(null);
       fileInputRef.current?.clear();
-      await loadPolicies();
+      setError(problem);
+      if (!problem) showSuccess("The policy was published.");
+      await reload();
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -90,6 +89,7 @@ export function PoliciesPage() {
 
   function handleAcknowledgeClick(id: string) {
     if (!hasSavedSignature) {
+      setSignError(null);
       setSigningId(id);
       return;
     }
@@ -98,14 +98,13 @@ export function PoliciesPage() {
 
   async function acknowledge(id: string, signaturePngBase64?: string) {
     setIsActing(true);
-    setError(null);
     try {
       await acknowledgePolicy(id, { signaturePngBase64 });
       setHasSavedSignature(true);
       setSigningId(null);
-      await loadPolicies();
+      await reload();
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     } finally {
       setIsActing(false);
     }
@@ -114,9 +113,10 @@ export function PoliciesPage() {
   function confirmSign(id: string) {
     const drawn = signaturePadRef.current?.getSignature();
     if (!drawn) {
-      setError("Please sign to acknowledge this policy.");
+      setSignError("Please sign to acknowledge this policy.");
       return;
     }
+    setSignError(null);
     void acknowledge(id, drawn);
   }
 
@@ -135,7 +135,7 @@ export function PoliciesPage() {
       setRosterAttachments(attachments);
       setOpenRosterId(id);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     } finally {
       setIsActing(false);
     }
@@ -144,15 +144,15 @@ export function PoliciesPage() {
   async function handleDownloadSigned(policyId: string, employeeId: string, employeeName: string, attachment: AttachmentDto) {
     try {
       await downloadSignedPolicyAttachment(
-        policyId, employeeId, attachment.id, `${attachment.fileName}-signed-${employeeName}.pdf`,
+        policyId, employeeId, attachment.id, `${attachment.fileName.replace(/\.\w+$/, "")}-signed-${employeeName}.pdf`,
       );
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     }
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       {isHR && (
         <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="mb-4 text-sm font-semibold text-slate-900">Publish a policy</h3>
@@ -178,7 +178,7 @@ export function PoliciesPage() {
             </label>
             <label className="flex flex-col gap-1 text-sm text-slate-700">
               Attachment (optional)
-              <AttachmentInput ref={fileInputRef} onSelect={setAttachmentFile} />
+              <AttachmentInput ref={fileInputRef} file={attachmentFile} onSelect={setAttachmentFile} />
             </label>
             {error && <p className="text-sm text-red-600">{error}</p>}
             <button
@@ -197,7 +197,7 @@ export function PoliciesPage() {
           <h3 className="text-sm font-semibold text-slate-900">Policies & documents</h3>
         </div>
         {policies.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No policies published yet.</p>
+          <EmptyNote>No policies published yet.</EmptyNote>
         ) : (
           <ul className="divide-y divide-slate-100">
             {policies.map((policy) => (
@@ -239,6 +239,7 @@ export function PoliciesPage() {
                   <div className="mt-3 max-w-sm rounded-md border border-slate-200 bg-slate-50 p-3">
                     <p className="mb-1 text-xs font-medium text-slate-700">Sign to acknowledge</p>
                     <SignaturePad ref={signaturePadRef} height={110} />
+                    {signError && <p className="mt-1 text-xs text-red-600">{signError}</p>}
                     <div className="mt-2 flex gap-2">
                       <button
                         type="button"
@@ -297,6 +298,6 @@ export function PoliciesPage() {
           </ul>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

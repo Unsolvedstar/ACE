@@ -45,7 +45,7 @@ export function ForgotPasswordPage() {
 
         <h2 className="mb-1 text-lg font-semibold text-slate-900">Forgot password</h2>
         <p className="mb-4 text-sm text-slate-500">
-          Enter your account email and we'll generate a reset link.
+          Enter the email address of your account.
         </p>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -61,7 +61,7 @@ export function ForgotPasswordPage() {
           </label>
 
           {error && <p className="text-sm text-red-600">{error}</p>}
-          {message && <p className="text-sm text-emerald-600">{message}</p>}
+          {message && <p className="text-sm text-slate-700">{message}</p>}
 
           {devResetToken && (
             <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800">
@@ -82,7 +82,7 @@ export function ForgotPasswordPage() {
             disabled={isSubmitting}
             className="mt-2 rounded-md bg-gold-600 px-3 py-2 text-sm font-medium text-white hover:bg-gold-500 disabled:opacity-50"
           >
-            {isSubmitting ? "Sending..." : "Send reset link"}
+            {isSubmitting ? "One moment..." : "Reset password"}
           </button>
         </form>
 

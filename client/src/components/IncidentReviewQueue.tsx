@@ -3,6 +3,7 @@ import { AttachmentsPanel } from "./AttachmentsPanel";
 import { IncidentReviewHistory } from "./IncidentReviewHistory";
 import { IncidentSeverityBadge } from "./IncidentSeverityBadge";
 import { IncidentStatusBadge } from "./IncidentStatusBadge";
+import { EmptyNote } from "./LoadStatus";
 import { formatDateTime } from "../lib/format";
 import { AttachmentEntityType } from "../types/attachment";
 import { IncidentStatus, type IncidentReportDto } from "../types/incident";
@@ -11,7 +12,8 @@ interface IncidentReviewQueueProps {
   items: IncidentReportDto[];
   isBusy: boolean;
   canManage: boolean;
-  onAdvance: (id: string, status: IncidentStatus, reviewNotes: string) => void;
+  /** Resolves to whether it worked. The notes stay there if it didn't. */
+  onAdvance: (id: string, status: IncidentStatus, reviewNotes: string) => Promise<boolean>;
 }
 
 // What a reviewer can move an incident to next, from its current status — mirrors the
@@ -33,11 +35,9 @@ export function IncidentReviewQueue({ items, isBusy, canManage, onAdvance }: Inc
     setNotes("");
   }
 
-  function confirmAction() {
+  async function confirmAction() {
     if (!actioning) return;
-    onAdvance(actioning.id, actioning.status, notes);
-    setActioning(null);
-    setNotes("");
+    if (await onAdvance(actioning.id, actioning.status, notes)) setActioning(null);
   }
 
   return (
@@ -46,7 +46,7 @@ export function IncidentReviewQueue({ items, isBusy, canManage, onAdvance }: Inc
         <h3 className="text-sm font-semibold text-slate-900">Incident review queue</h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">No incidents reported.</p>
+        <EmptyNote>No incidents reported.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => {

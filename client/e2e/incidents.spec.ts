@@ -51,9 +51,7 @@ test.describe("Incidents & Near Miss", () => {
 
     // A new report goes above the closed one, so that whoever follows its alert can find it. This
     // needs the real database, which stores the status as text and would sort "Closed" first; the
-    // in-memory one behind the backend unit tests doesn't show that. The form stays on its last
-    // step after a report, hence the reload.
-    await page.reload();
+    // in-memory one behind the backend unit tests doesn't show that.
     await reportIncident(page, `${title} (loose again)`);
     await expect(row).toContainText(`${title} (loose again)`);
   });

@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
-import { uploadAttachment } from "../api/attachments";
+import { attachToSaved } from "../api/attachments";
 import { extractErrorMessage } from "../api/client";
 import {
   getMyShiftChangeRequests,
@@ -13,10 +13,15 @@ import {
 import { createScheduleDocument, deleteScheduleDocument, getScheduleDocuments } from "../api/scheduleDocuments";
 import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
+import { ConfirmDialog } from "../components/ConfirmDialog";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { ShiftApprovalQueue } from "../components/ShiftApprovalQueue";
 import { StatusBadge } from "../components/StatusBadge";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
 import { formatDate, formatDateTime } from "../lib/format";
+import { useAction } from "../lib/useAction";
+import { useLoad } from "../lib/useLoad";
 import { AttachmentEntityType } from "../types/attachment";
 import { EmployeeRole } from "../types/auth";
 import type { PostedScheduleDocumentDto } from "../types/scheduleDocument";
@@ -38,6 +43,7 @@ const initialForm: ShiftRequestForm = {
 
 export function WorkShiftPage() {
   const { session } = useAuth();
+  const { showSuccess } = useToast();
   const isLineManager = session?.role === EmployeeRole.LineManager;
   const isHR = session?.role === EmployeeRole.HR;
 
@@ -47,33 +53,26 @@ export function WorkShiftPage() {
   const [form, setForm] = useState(initialForm);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isReviewing, setIsReviewing] = useState(false);
 
   const [scheduleDocuments, setScheduleDocuments] = useState<PostedScheduleDocumentDto[]>([]);
   const [scheduleTitle, setScheduleTitle] = useState("");
   const [scheduleFile, setScheduleFile] = useState<File | null>(null);
   const [isPostingSchedule, setIsPostingSchedule] = useState(false);
   const [scheduleError, setScheduleError] = useState<string | null>(null);
-  const [deletingDocumentId, setDeletingDocumentId] = useState<string | null>(null);
+  const [scheduleToRemove, setScheduleToRemove] = useState<PostedScheduleDocumentDto | null>(null);
   const scheduleFileInputRef = useRef<AttachmentInputHandle>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const requests: Promise<unknown>[] = [
-        getMyShiftChangeRequests().then(setMyRequests),
-        getScheduleDocuments().then(setScheduleDocuments),
-      ];
-      if (isLineManager) requests.push(getPendingLineManagerApprovals().then(setLineManagerQueue));
-      if (isHR) requests.push(getPendingHRApprovals().then(setHrQueue));
-      await Promise.all(requests);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    }
+  const load = useCallback(async () => {
+    const requests: Promise<unknown>[] = [
+      getMyShiftChangeRequests().then(setMyRequests),
+      getScheduleDocuments().then(setScheduleDocuments),
+    ];
+    if (isLineManager) requests.push(getPendingLineManagerApprovals().then(setLineManagerQueue));
+    if (isHR) requests.push(getPendingHRApprovals().then(setHrQueue));
+    await Promise.all(requests);
   }, [isLineManager, isHR]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  const page = useLoad(load);
+  const { isBusy, act } = useAction(page.reload);
 
   async function handleSubmit() {
     setError(null);
@@ -86,9 +85,12 @@ export function WorkShiftPage() {
         comments: form.comments || undefined,
       });
       setForm(initialForm);
-      await loadAll();
+      showSuccess("Your shift change request was submitted.");
+      await page.reload();
+      return true;
     } catch (err) {
       setError(extractErrorMessage(err));
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -159,52 +161,8 @@ export function WorkShiftPage() {
     },
   ];
 
-  async function handleLineManagerApprove(id: string) {
-    setIsReviewing(true);
-    try {
-      await lineManagerReview(id, { approve: true });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
-  }
-
-  async function handleLineManagerReject(id: string, reason: string) {
-    setIsReviewing(true);
-    try {
-      await lineManagerReview(id, { approve: false, rejectionReason: reason || undefined });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
-  }
-
-  async function handleHRApprove(id: string) {
-    setIsReviewing(true);
-    try {
-      await hrReview(id, { approve: true });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
-  }
-
-  async function handleHRReject(id: string, reason: string) {
-    setIsReviewing(true);
-    try {
-      await hrReview(id, { approve: false, rejectionReason: reason || undefined });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
+  function handleReject(review: typeof lineManagerReview, id: string, reason: string) {
+    return act(() => review(id, { approve: false, rejectionReason: reason || undefined }));
   }
 
   async function handlePostScheduleDocument() {
@@ -216,21 +174,17 @@ export function WorkShiftPage() {
     setIsPostingSchedule(true);
     try {
       const document = await createScheduleDocument({ title: scheduleTitle.trim() });
-      if (scheduleFile) {
-        try {
-          await uploadAttachment(AttachmentEntityType.WorkShiftSchedule, document.id, scheduleFile);
-        } catch (err) {
-          setScheduleError(
-            `The schedule was posted, but the attachment failed to upload: ${extractErrorMessage(err)}. Attach it below.`,
-          );
-          await loadAll();
-          return;
-        }
-      }
+      const problem = await attachToSaved(
+        "The schedule was posted",
+        AttachmentEntityType.WorkShiftSchedule,
+        document.id,
+        scheduleFile,
+      );
       setScheduleTitle("");
       setScheduleFile(null);
       scheduleFileInputRef.current?.clear();
-      await loadAll();
+      setScheduleError(problem);
+      await page.reload();
     } catch (err) {
       setScheduleError(extractErrorMessage(err));
     } finally {
@@ -238,20 +192,13 @@ export function WorkShiftPage() {
     }
   }
 
-  async function handleDeleteScheduleDocument(id: string) {
-    setDeletingDocumentId(id);
-    try {
-      await deleteScheduleDocument(id);
-      await loadAll();
-    } catch (err) {
-      setScheduleError(extractErrorMessage(err));
-    } finally {
-      setDeletingDocumentId(null);
-    }
+  async function handleRemoveSchedule(id: string) {
+    await act(() => deleteScheduleDocument(id));
+    setScheduleToRemove(null);
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       {isHR && (
         <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="mb-1 text-sm font-semibold text-slate-900">Post a schedule</h3>
@@ -270,7 +217,7 @@ export function WorkShiftPage() {
             </label>
             <label className="flex flex-1 min-w-[220px] flex-col gap-1 text-sm text-slate-700">
               Attachment (optional)
-              <AttachmentInput ref={scheduleFileInputRef} onSelect={setScheduleFile} />
+              <AttachmentInput ref={scheduleFileInputRef} file={scheduleFile} onSelect={setScheduleFile} />
             </label>
             <button
               type="button"
@@ -290,7 +237,7 @@ export function WorkShiftPage() {
           <h3 className="text-sm font-semibold text-slate-900">Posted schedules</h3>
         </div>
         {scheduleDocuments.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No schedules posted yet.</p>
+          <EmptyNote>No schedules posted yet.</EmptyNote>
         ) : (
           <ul className="divide-y divide-slate-100">
             {scheduleDocuments.map((doc) => (
@@ -305,8 +252,8 @@ export function WorkShiftPage() {
                   {isHR && (
                     <button
                       type="button"
-                      disabled={deletingDocumentId !== null}
-                      onClick={() => handleDeleteScheduleDocument(doc.id)}
+                      disabled={isBusy}
+                      onClick={() => setScheduleToRemove(doc)}
                       className="text-xs font-medium text-red-600 hover:underline disabled:opacity-50"
                     >
                       Remove
@@ -318,16 +265,27 @@ export function WorkShiftPage() {
             ))}
           </ul>
         )}
+
+        {scheduleToRemove && (
+          <ConfirmDialog
+            title="Remove schedule?"
+            message={`"${scheduleToRemove.title}" and its files will no longer be there for anyone. This can't be undone.`}
+            confirmLabel="Remove"
+            isBusy={isBusy}
+            onConfirm={() => void handleRemoveSchedule(scheduleToRemove.id)}
+            onCancel={() => setScheduleToRemove(null)}
+          />
+        )}
       </div>
 
       {isLineManager && (
         <ShiftApprovalQueue
           title="Pending my approval (Line Manager)"
           items={lineManagerQueue}
-          isBusy={isReviewing}
+          isBusy={isBusy}
           currentEmployeeId={session?.employeeId}
-          onApprove={handleLineManagerApprove}
-          onReject={handleLineManagerReject}
+          onApprove={(id) => act(() => lineManagerReview(id, { approve: true }))}
+          onReject={(id, reason) => handleReject(lineManagerReview, id, reason)}
         />
       )}
 
@@ -335,10 +293,10 @@ export function WorkShiftPage() {
         <ShiftApprovalQueue
           title="Pending HR approval"
           items={hrQueue}
-          isBusy={isReviewing}
+          isBusy={isBusy}
           currentEmployeeId={session?.employeeId}
-          onApprove={handleHRApprove}
-          onReject={handleHRReject}
+          onApprove={(id) => act(() => hrReview(id, { approve: true }))}
+          onReject={(id, reason) => handleReject(hrReview, id, reason)}
         />
       )}
 
@@ -359,34 +317,36 @@ export function WorkShiftPage() {
           <h3 className="text-sm font-semibold text-slate-900">My requests</h3>
         </div>
         {myRequests.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No shift change requests yet.</p>
+          <EmptyNote>No shift change requests yet.</EmptyNote>
         ) : (
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="text-xs uppercase tracking-wide text-slate-500">
-                <th className="px-6 py-2 font-medium">Requested date</th>
-                <th className="px-6 py-2 font-medium">Shift</th>
-                <th className="px-6 py-2 font-medium">Status</th>
-                <th className="px-6 py-2 font-medium">Submitted</th>
-                <th className="px-6 py-2 font-medium">Rejection reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              {myRequests.map((request) => (
-                <tr key={request.id} className="border-t border-slate-100">
-                  <td className="px-6 py-2 text-slate-700">{formatDate(request.requestedShiftDate)}</td>
-                  <td className="px-6 py-2 text-slate-700">{ShiftTypeLabels[request.requestedShiftType]}</td>
-                  <td className="px-6 py-2">
-                    <StatusBadge status={request.status} />
-                  </td>
-                  <td className="px-6 py-2 text-slate-700">{formatDateTime(request.createdAtUtc)}</td>
-                  <td className="px-6 py-2 text-slate-500">{request.rejectionReason ?? "—"}</td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[40rem] text-left text-sm">
+              <thead>
+                <tr className="text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-6 py-2 font-medium">Requested date</th>
+                  <th className="px-6 py-2 font-medium">Shift</th>
+                  <th className="px-6 py-2 font-medium">Status</th>
+                  <th className="px-6 py-2 font-medium">Submitted</th>
+                  <th className="px-6 py-2 font-medium">Rejection reason</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {myRequests.map((request) => (
+                  <tr key={request.id} className="border-t border-slate-100">
+                    <td className="px-6 py-2 text-slate-700">{formatDate(request.requestedShiftDate)}</td>
+                    <td className="px-6 py-2 text-slate-700">{ShiftTypeLabels[request.requestedShiftType]}</td>
+                    <td className="px-6 py-2">
+                      <StatusBadge status={request.status} />
+                    </td>
+                    <td className="px-6 py-2 text-slate-700">{formatDateTime(request.createdAtUtc)}</td>
+                    <td className="px-6 py-2 text-slate-500">{request.rejectionReason ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

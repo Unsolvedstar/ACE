@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { LeaveApprovalQueue } from "./LeaveApprovalQueue";
@@ -18,7 +19,7 @@ const people = [
   { id: "mine", employeeId: ME, employeeName: "Me Myself" },
   { id: "theirs", employeeId: "employee-2", employeeName: "Sam Miner" },
 ];
-const noop = () => {};
+const noop = async () => true;
 
 const leave: LeaveRequestDto[] = people.map((person) => ({
   ...person,
@@ -78,25 +79,53 @@ const appointments: LegalAppointmentDto[] = people.map((person) => ({
   revokedNotes: null,
 }));
 
-const queues: { name: string; queue: () => ReactElement }[] = [
+type OnReject = (id: string, reason: string) => Promise<boolean>;
+
+const queues: { name: string; queue: (onReject?: OnReject) => ReactElement }[] = [
   {
     name: "leave",
-    queue: () => (
-      <LeaveApprovalQueue title="Leave" items={leave} isBusy={false} hasSavedSignature currentEmployeeId={ME} onApprove={noop} onReject={noop} />
+    queue: (onReject = noop) => (
+      <LeaveApprovalQueue
+        title="Leave"
+        items={leave}
+        isBusy={false}
+        hasSavedSignature
+        currentEmployeeId={ME}
+        onApprove={noop}
+        onReject={onReject}
+      />
     ),
   },
   {
     name: "shift",
-    queue: () => <ShiftApprovalQueue title="Shifts" items={shifts} isBusy={false} currentEmployeeId={ME} onApprove={noop} onReject={noop} />,
+    queue: (onReject = noop) => (
+      <ShiftApprovalQueue
+        title="Shifts"
+        items={shifts}
+        isBusy={false}
+        currentEmployeeId={ME}
+        onApprove={noop}
+        onReject={onReject}
+      />
+    ),
   },
   {
     name: "PPE",
-    queue: () => <PpeApprovalQueue items={ppe} isBusy={false} canManage currentEmployeeId={ME} onApprove={noop} onReject={noop} />,
+    queue: (onReject = noop) => (
+      <PpeApprovalQueue items={ppe} isBusy={false} canManage currentEmployeeId={ME} onApprove={noop} onReject={onReject} />
+    ),
   },
   {
     name: "legal appointment",
-    queue: () => (
-      <LegalAppointmentApprovalQueue items={appointments} isBusy={false} canManage currentEmployeeId={ME} onApprove={noop} onReject={noop} />
+    queue: (onReject = noop) => (
+      <LegalAppointmentApprovalQueue
+        items={appointments}
+        isBusy={false}
+        canManage
+        currentEmployeeId={ME}
+        onApprove={noop}
+        onReject={onReject}
+      />
     ),
   },
 ];
@@ -112,6 +141,20 @@ describe("approval queues", () => {
     expect(within(theirs).getByRole("button", { name: "Approve" })).toBeEnabled();
     expect(within(theirs).getByRole("button", { name: "Reject" })).toBeEnabled();
     expect(within(theirs).queryByText(/someone else has to review it/i)).not.toBeInTheDocument();
+  });
+
+  it.each(queues)("the $name queue keeps the reason that was typed until the rejection has been saved", async ({ queue }) => {
+    const onReject = vi.fn<OnReject>(async () => true).mockResolvedValueOnce(false);
+    render(queue(onReject));
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await userEvent.type(screen.getByPlaceholderText(/^Reason/), "Too late");
+
+    await userEvent.click(screen.getByRole("button", { name: "Confirm reject" }));
+    expect(screen.getByPlaceholderText(/^Reason/)).toHaveValue("Too late");
+
+    await userEvent.click(screen.getByRole("button", { name: "Confirm reject" }));
+    expect(screen.queryByPlaceholderText(/^Reason/)).not.toBeInTheDocument();
+    expect(onReject).toHaveBeenLastCalledWith("theirs", "Too late");
   });
 
   it("shows nothing to act on for someone who can only look at the queue", () => {

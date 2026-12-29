@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { changePassword, getProfile, getSignature, setSignature } from "../api/account";
 import { extractErrorMessage } from "../api/client";
 import { EmployeeDirectory } from "../components/EmployeeDirectory";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { SignaturePad, type SignaturePadHandle } from "../components/SignaturePad";
 import { SiteManagement } from "../components/SiteManagement";
 import { formatDateTime } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole, EmployeeRoleLabels } from "../types/auth";
 import type { ProfileDto, SignatureDto } from "../types/account";
 
@@ -15,7 +17,6 @@ export function SettingsPage() {
   const isExecutive = session?.role === EmployeeRole.Executive;
 
   const [profile, setProfile] = useState<ProfileDto | null>(null);
-  const [profileError, setProfileError] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -29,16 +30,11 @@ export function SettingsPage() {
   const [isSavingSignature, setIsSavingSignature] = useState(false);
   const signaturePadRef = useRef<SignaturePadHandle>(null);
 
-  useEffect(() => {
-    getProfile()
-      .then(setProfile)
-      .catch((err) => setProfileError(extractErrorMessage(err)));
-    getSignature()
-      .then(setSignatureState)
-      .catch(() => {
-        // Non-critical — the signature card just won't preload; the pad still works.
-      });
-  }, []);
+  const load = useCallback(
+    () => Promise.all([getProfile().then(setProfile), getSignature().then(setSignatureState)]),
+    [],
+  );
+  const page = useLoad(load);
 
   async function handleSaveSignature() {
     const dataUrl = signaturePadRef.current?.getSignature();
@@ -72,7 +68,7 @@ export function SettingsPage() {
     setIsSubmitting(true);
     try {
       await changePassword({ currentPassword, newPassword });
-      setSuccessMessage("Password changed successfully.");
+      setSuccessMessage("Password changed. You are now signed out everywhere else.");
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
@@ -84,13 +80,11 @@ export function SettingsPage() {
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
         <h3 className="mb-4 text-sm font-semibold text-slate-900">My profile</h3>
-        {profileError ? (
-          <p className="text-sm text-gold-600">{profileError}</p>
-        ) : !profile ? (
-          <p className="text-sm text-slate-500">Loading...</p>
+        {!profile ? (
+          <EmptyNote className="text-sm text-slate-500">Loading...</EmptyNote>
         ) : (
           <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2">
             <div>
@@ -206,6 +200,6 @@ export function SettingsPage() {
       {(isHR || isExecutive) && (
         <EmployeeDirectory canManage={isHR} canApproveRoleRequests={isHR || isExecutive} />
       )}
-    </div>
+    </LoadStatus>
   );
 }

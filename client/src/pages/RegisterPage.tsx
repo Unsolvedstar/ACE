@@ -1,9 +1,11 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { getSites, register } from "../api/auth";
 import { extractErrorMessage } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
+import { LoadError } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole, EmployeeRoleLabels, type Site } from "../types/auth";
 import { sanitizeEmployeeNumber, sanitizeLettersOnly } from "../utils/textInput";
 import appLogo from "../assets/app-logo.png";
@@ -29,16 +31,12 @@ export function RegisterPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  useEffect(() => {
-    getSites()
-      .then((fetched) => {
-        setSites(fetched);
-        if (fetched.length > 0) {
-          setForm((prev) => ({ ...prev, siteId: fetched[0].id }));
-        }
-      })
-      .catch(() => setError("Could not load sites. Is the API running?"));
+  const loadSites = useCallback(async () => {
+    const fetched = await getSites();
+    setSites(fetched);
+    setForm((prev) => ({ ...prev, siteId: prev.siteId || (fetched[0]?.id ?? "") }));
   }, []);
+  const siteList = useLoad(loadSites);
 
   function updateField<K extends keyof typeof initialForm>(key: K, value: (typeof initialForm)[K]) {
     setForm((prev) => ({ ...prev, [key]: value }));
@@ -125,8 +123,13 @@ export function RegisterPage() {
     {
       title: "Employment",
       validate: () => {
-        if (!form.employeeNumber || !form.jobTitle || !form.siteId) {
+        if (!form.employeeNumber || !form.jobTitle) {
           return "Please fill in all fields.";
+        }
+        if (!form.siteId) {
+          return siteList.status === "loaded"
+            ? "There are no sites to choose from yet. Please ask HR to add yours."
+            : "The list of sites hasn't been loaded yet.";
         }
         return null;
       },
@@ -223,6 +226,12 @@ export function RegisterPage() {
         </div>
 
         <h2 className="mb-4 text-lg font-semibold text-slate-900">Create account</h2>
+
+        {siteList.error && (
+          <div className="mb-4">
+            <LoadError state={siteList} />
+          </div>
+        )}
 
         <StepForm
           steps={steps}

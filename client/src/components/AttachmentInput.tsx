@@ -1,4 +1,4 @@
-import { useImperativeHandle, useRef, useState, type ChangeEvent, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, useState, type ChangeEvent, type Ref } from "react";
 import { getFileSizeError } from "../api/attachments";
 
 export interface AttachmentInputHandle {
@@ -7,15 +7,25 @@ export interface AttachmentInputHandle {
 
 interface AttachmentInputProps {
   ref: Ref<AttachmentInputHandle>;
+  file: File | null;
   /** Gets null if there is no file, or if it's too large to upload. */
   onSelect: (file: File | null) => void;
 }
 
 /** The file field of a form. The form is saved first and its file uploaded after that, so a file that is too
  * large has to be refused here, before anything is saved. */
-export function AttachmentInput({ ref, onSelect }: AttachmentInputProps) {
+export function AttachmentInput({ ref, file, onSelect }: AttachmentInputProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Going back a step in a form takes this field away. The new one would look empty with a file still attached.
+  const fileFromBefore = useRef(file);
+  useEffect(() => {
+    if (!fileFromBefore.current || !inputRef.current) return;
+    const transfer = new DataTransfer();
+    transfer.items.add(fileFromBefore.current);
+    inputRef.current.files = transfer.files;
+  }, []);
 
   useImperativeHandle(ref, () => ({
     clear: () => {

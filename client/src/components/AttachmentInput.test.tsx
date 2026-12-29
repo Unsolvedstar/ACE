@@ -16,7 +16,7 @@ function renderInput() {
   render(
     <label>
       Attachment
-      <AttachmentInput ref={ref} onSelect={onSelect} />
+      <AttachmentInput ref={ref} file={null} onSelect={onSelect} />
     </label>,
   );
   return { onSelect, clear: () => act(() => ref.current!.clear()), input: screen.getByLabelText<HTMLInputElement>("Attachment") };

@@ -30,7 +30,7 @@ const incident: IncidentReportDto = {
 };
 
 function renderQueue(item: IncidentReportDto) {
-  render(<IncidentReviewQueue items={[item]} isBusy={false} canManage onAdvance={() => {}} />);
+  render(<IncidentReviewQueue items={[item]} isBusy={false} canManage onAdvance={async () => true} />);
 }
 
 describe("IncidentReviewQueue", () => {

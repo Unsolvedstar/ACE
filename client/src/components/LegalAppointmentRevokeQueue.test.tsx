@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { LegalAppointmentRevokeQueue } from "./LegalAppointmentRevokeQueue";
 import { LegalAppointmentStatus, LegalAppointmentType, type LegalAppointmentDto } from "../types/legalAppointment";
@@ -25,9 +26,22 @@ const appointment: LegalAppointmentDto = {
 
 describe("LegalAppointmentRevokeQueue", () => {
   it("marks an appointment past its end date as expired instead of active", () => {
-    render(<LegalAppointmentRevokeQueue items={[appointment]} isBusy={false} canManage onRevoke={() => {}} />);
+    render(<LegalAppointmentRevokeQueue items={[appointment]} isBusy={false} canManage onRevoke={async () => true} />);
 
     expect(screen.getByText("Expired")).toHaveClass("text-red-800");
     expect(screen.queryByText("Active")).not.toBeInTheDocument();
+  });
+
+  it("asks before it revokes an appointment, because that can't be undone", async () => {
+    const onRevoke = vi.fn(async () => true);
+    render(<LegalAppointmentRevokeQueue items={[appointment]} isBusy={false} canManage onRevoke={onRevoke} />);
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(onRevoke).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByRole("button", { name: "Revoke" }));
+    await userEvent.click(screen.getAllByRole("button", { name: "Revoke" }).at(-1)!);
+    expect(onRevoke).toHaveBeenCalledWith("appointment-1");
   });
 });

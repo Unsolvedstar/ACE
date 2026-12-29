@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { AttachmentsPanel } from "./AttachmentsPanel";
+import { EmptyNote } from "./LoadStatus";
 import { OwnRequestNote } from "./OwnRequestNote";
 import { SignaturePad, type SignaturePadHandle } from "./SignaturePad";
 import { formatDate } from "../lib/format";
@@ -12,8 +13,9 @@ interface LeaveApprovalQueueProps {
   isBusy: boolean;
   hasSavedSignature: boolean;
   currentEmployeeId: string | undefined;
-  onApprove: (id: string, signaturePngBase64?: string) => void;
-  onReject: (id: string, reason: string) => void;
+  onApprove: (id: string, signaturePngBase64?: string) => Promise<boolean>;
+  /** Resolves to whether it worked. What was typed or drawn stays there if it didn't. */
+  onReject: (id: string, reason: string) => Promise<boolean>;
 }
 
 export function LeaveApprovalQueue({
@@ -37,15 +39,13 @@ export function LeaveApprovalQueue({
     setReason("");
   }
 
-  function confirmReject(id: string) {
-    onReject(id, reason);
-    setRejectingId(null);
-    setReason("");
+  async function confirmReject(id: string) {
+    if (await onReject(id, reason)) setRejectingId(null);
   }
 
   function handleApproveClick(id: string) {
     if (hasSavedSignature) {
-      onApprove(id);
+      void onApprove(id);
       return;
     }
     setRejectingId(null);
@@ -53,14 +53,13 @@ export function LeaveApprovalQueue({
     setApprovingId(id);
   }
 
-  function confirmApprove(id: string) {
+  async function confirmApprove(id: string) {
     const drawn = signaturePadRef.current?.getSignature();
     if (!drawn) {
       setSignError("Please sign to approve this request.");
       return;
     }
-    onApprove(id, drawn);
-    setApprovingId(null);
+    if (await onApprove(id, drawn)) setApprovingId(null);
   }
 
   return (
@@ -69,7 +68,7 @@ export function LeaveApprovalQueue({
         <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">Nothing pending approval.</p>
+        <EmptyNote>Nothing pending approval.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => (

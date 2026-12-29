@@ -1,4 +1,5 @@
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { EmptyNote } from "./LoadStatus";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
 import { PpeItemTypeLabels, type PpeRequestDto } from "../types/ppe";
 
@@ -16,7 +17,7 @@ export function PpeIssueQueue({ items, isBusy, canManage, onIssue }: PpeIssueQue
         <h3 className="text-sm font-semibold text-slate-900">Approved — awaiting issue</h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">Nothing awaiting issue.</p>
+        <EmptyNote>Nothing awaiting issue.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => (

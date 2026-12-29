@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { EmptyNote } from "./LoadStatus";
 import { OwnRequestNote } from "./OwnRequestNote";
 import { formatDate } from "../lib/format";
 import { ShiftTypeLabels, type ShiftChangeRequestDto } from "../types/workShift";
@@ -8,8 +9,9 @@ interface ShiftApprovalQueueProps {
   items: ShiftChangeRequestDto[];
   isBusy: boolean;
   currentEmployeeId: string | undefined;
-  onApprove: (id: string) => void;
-  onReject: (id: string, reason: string) => void;
+  onApprove: (id: string) => Promise<boolean>;
+  /** Resolves to whether it worked. What was typed or drawn stays there if it didn't. */
+  onReject: (id: string, reason: string) => Promise<boolean>;
 }
 
 export function ShiftApprovalQueue({
@@ -28,10 +30,8 @@ export function ShiftApprovalQueue({
     setReason("");
   }
 
-  function confirmReject(id: string) {
-    onReject(id, reason);
-    setRejectingId(null);
-    setReason("");
+  async function confirmReject(id: string) {
+    if (await onReject(id, reason)) setRejectingId(null);
   }
 
   return (
@@ -40,7 +40,7 @@ export function ShiftApprovalQueue({
         <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">Nothing pending approval.</p>
+        <EmptyNote>Nothing pending approval.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => (
