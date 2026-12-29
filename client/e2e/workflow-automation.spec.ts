@@ -9,15 +9,6 @@ test.describe("Workflow automation", () => {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.waitForURL("http://localhost:5173/");
 
-    // Decode the JWT to get the logged-in employee's own id, used below as the notification's
-    // recipient so the test can assert on a real, valid target without a dedicated "/me" endpoint.
-    const employeeId = await page.evaluate(() => {
-      const token = localStorage.getItem("acmehr.accessToken");
-      if (!token) throw new Error("No access token found after login.");
-      const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-      return payload.employeeId as string;
-    });
-
     await page.goto("/workflows");
     await expect(page.getByRole("button", { name: "New workflow" })).toBeVisible();
 
@@ -42,7 +33,7 @@ test.describe("Workflow automation", () => {
 
     // Select the new node and fill in its config.
     await page.getByText("Configure a message").click();
-    await page.getByLabel("Recipient employee ID").fill(employeeId);
+    await page.getByLabel("Recipient").selectOption({ label: "HR Admin — HR Administrator" });
     await page.getByLabel("Message", { exact: true }).fill("E2E smoke test notification");
 
     // Connect the trigger node's source handle to the new node's target handle.
@@ -53,7 +44,7 @@ test.describe("Workflow automation", () => {
       .locator(".react-flow__handle-left");
     await triggerHandle.dragTo(notificationHandle);
 
-    await page.getByRole("button", { name: "Save" }).click();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
     await expect(page.getByText("Saving...")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Run now" }).click();

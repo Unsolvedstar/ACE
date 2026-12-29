@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { Plus, Trash2, Workflow as WorkflowIcon } from "lucide-react";
 import { createWorkflow, deleteWorkflow, getMyWorkflows, setWorkflowEnabled } from "../api/workflows";
 import { extractErrorMessage } from "../api/client";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Dialog } from "../components/Dialog";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
+import { useToast } from "../components/ToastProvider";
+import { useAction } from "../lib/useAction";
+import { useLoad } from "../lib/useLoad";
 import type { WorkflowSummaryDto } from "../types/workflow";
 
 const inputClasses =
@@ -11,8 +16,8 @@ const inputClasses =
 const labelClasses = "flex flex-col gap-1 text-sm text-slate-600";
 
 export function WorkflowsPage() {
+  const { showSuccess } = useToast();
   const [workflows, setWorkflows] = useState<WorkflowSummaryDto[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -21,21 +26,17 @@ export function WorkflowsPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
-  const [isDeleting, setIsDeleting] = useState(false);
 
-  const loadWorkflows = useCallback(async () => {
-    try {
-      setWorkflows(await getMyWorkflows());
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const load = useCallback(async () => setWorkflows(await getMyWorkflows()), []);
+  const page = useLoad(load);
+  const { isBusy, act } = useAction(page.reload);
 
-  useEffect(() => {
-    loadWorkflows();
-  }, [loadWorkflows]);
+  function closeForm() {
+    setIsCreateOpen(false);
+    setError(null);
+    setName("");
+    setDescription("");
+  }
 
   async function handleCreate() {
     if (!name.trim()) {
@@ -46,10 +47,9 @@ export function WorkflowsPage() {
     setIsSubmitting(true);
     try {
       await createWorkflow({ name, description: description || undefined });
-      setName("");
-      setDescription("");
-      setIsCreateOpen(false);
-      await loadWorkflows();
+      closeForm();
+      showSuccess("The workflow was created.");
+      await page.reload();
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -57,31 +57,13 @@ export function WorkflowsPage() {
     }
   }
 
-  async function handleToggleEnabled(workflow: WorkflowSummaryDto) {
-    try {
-      await setWorkflowEnabled(workflow.id, { isEnabled: !workflow.isEnabled });
-      await loadWorkflows();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    }
-  }
-
   async function handleDelete() {
     if (!pendingDeleteId) return;
-    setIsDeleting(true);
-    try {
-      await deleteWorkflow(pendingDeleteId);
-      setPendingDeleteId(null);
-      await loadWorkflows();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsDeleting(false);
-    }
+    if (await act(() => deleteWorkflow(pendingDeleteId))) setPendingDeleteId(null);
   }
 
   return (
-    <div className="flex flex-col gap-6">
+    <LoadStatus state={page} className="flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <p className="text-sm text-slate-500">Build automations that run on demand, then trigger them with one click.</p>
@@ -97,42 +79,36 @@ export function WorkflowsPage() {
       </div>
 
       {isCreateOpen && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-ink-950/60 px-4">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
-            <h3 className="mb-4 text-sm font-semibold text-slate-900">Create workflow</h3>
-            <div className="flex flex-col gap-3">
-              <label className={labelClasses}>
-                Name
-                <input required autoFocus value={name} onChange={(e) => setName(e.target.value)} className={inputClasses} />
-              </label>
-              <label className={labelClasses}>
-                Description (optional)
-                <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} className={inputClasses} />
-              </label>
-              {error && <p className="text-sm text-red-600">{error}</p>}
-              <div className="mt-1 flex items-center justify-end gap-3">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsCreateOpen(false);
-                    setError(null);
-                  }}
-                  className="text-xs text-slate-500 hover:text-slate-600 hover:underline"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCreate}
-                  disabled={isSubmitting}
-                  className="rounded-lg bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
-                >
-                  {isSubmitting ? "Creating..." : "Create workflow"}
-                </button>
-              </div>
+        <Dialog title="Create workflow" width="max-w-md">
+          <div className="flex flex-col gap-3">
+            <label className={labelClasses}>
+              Name
+              <input required autoFocus value={name} onChange={(e) => setName(e.target.value)} className={inputClasses} />
+            </label>
+            <label className={labelClasses}>
+              Description (optional)
+              <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} className={inputClasses} />
+            </label>
+            {error && <p className="text-sm text-red-600">{error}</p>}
+            <div className="mt-1 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={closeForm}
+                className="text-xs text-slate-500 hover:text-slate-600 hover:underline"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleCreate}
+                disabled={isSubmitting}
+                className="rounded-lg bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
+              >
+                {isSubmitting ? "Creating..." : "Create workflow"}
+              </button>
             </div>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {pendingDeleteId && (
@@ -140,18 +116,16 @@ export function WorkflowsPage() {
           title="Delete workflow"
           message="This permanently deletes the workflow and its run history. This can't be undone."
           confirmLabel="Delete"
-          isBusy={isDeleting}
+          isBusy={isBusy}
           onConfirm={handleDelete}
           onCancel={() => setPendingDeleteId(null)}
         />
       )}
 
-      {isLoading ? (
-        <p className="text-sm text-slate-500">Loading...</p>
-      ) : workflows.length === 0 ? (
-        <p className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
+      {workflows.length === 0 ? (
+        <EmptyNote className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
           No workflows yet.
-        </p>
+        </EmptyNote>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {workflows.map((workflow) => (
@@ -161,9 +135,9 @@ export function WorkflowsPage() {
             >
               <Link to={`/workflows/${workflow.id}`} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="flex items-center gap-1.5 truncate text-sm font-semibold text-slate-900">
+                  <p className="flex items-center gap-1.5 text-sm font-semibold text-slate-900">
                     <WorkflowIcon className="h-3.5 w-3.5 shrink-0 text-gold-700" />
-                    {workflow.name}
+                    <span className="truncate">{workflow.name}</span>
                   </p>
                   <p className="truncate text-xs text-slate-500">Owned by {workflow.ownerEmployeeName}</p>
                 </div>
@@ -181,8 +155,9 @@ export function WorkflowsPage() {
               <div className="mt-auto flex items-center justify-between gap-2 pt-1">
                 <button
                   type="button"
-                  onClick={() => handleToggleEnabled(workflow)}
-                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50"
+                  disabled={isBusy}
+                  onClick={() => void act(() => setWorkflowEnabled(workflow.id, { isEnabled: !workflow.isEnabled }))}
+                  className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
                 >
                   {workflow.isEnabled ? "Disable" : "Enable"}
                 </button>
@@ -199,8 +174,6 @@ export function WorkflowsPage() {
           ))}
         </div>
       )}
-
-      {error && !isCreateOpen && <p className="text-sm text-red-600">{error}</p>}
-    </div>
+    </LoadStatus>
   );
 }

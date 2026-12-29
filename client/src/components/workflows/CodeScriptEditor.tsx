@@ -13,7 +13,11 @@ interface CodeScriptEditorProps {
 // via Jint (CodeActionExecutor.cs).
 let tsModulePromise: Promise<typeof import("typescript")> | null = null;
 function getTs() {
-  tsModulePromise ??= import("typescript");
+  tsModulePromise ??= import("typescript").catch((err: unknown) => {
+    // So that the next change tries again.
+    tsModulePromise = null;
+    throw err;
+  });
   return tsModulePromise;
 }
 
