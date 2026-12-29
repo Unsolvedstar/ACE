@@ -62,7 +62,7 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddDbContext<ApplicationDbContext>(options =>
-            options.UseNpgsql(configuration.GetConnectionString("Default")));
+            options.UseNpgsql(DatabaseAddress.ToConnectionString(configuration.GetConnectionString("Default"))));
 
         services
             .AddIdentityCore<AppUser>(options =>
@@ -129,8 +129,8 @@ public static class DependencyInjection
 
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
         services.AddScoped<IAuthService, AuthService>();
-        services.AddScoped<IAnnouncementService, Announcements.AnnouncementService>();
         services.AddSingleton<IPasswordResetMailer, PasswordResetMailer>();
+        services.AddScoped<IAnnouncementService, Announcements.AnnouncementService>();
         services.AddScoped<IAccountService, Account.AccountService>();
         services.AddScoped<ICertificateService, Certificates.CertificateService>();
         services.AddScoped<IKpiService, Kpi.KpiService>();
@@ -242,7 +242,7 @@ public static class DependencyInjection
             || !principal.IsInRole(account.Role.ToString())
             || principal.FindFirstValue(JwtTokenGenerator.StampClaim) != JwtTokenGenerator.HashStamp(account.SecurityStamp))
         {
-            context.Fail("This employee account is not active.");
+            context.Fail("This access token is out of date.");
         }
     }
 }
