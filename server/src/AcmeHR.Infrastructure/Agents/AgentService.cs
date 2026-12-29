@@ -97,6 +97,11 @@ public class AgentService(
             new AiChatRequest(boardContext, history, request.Content, ToolsEnabled: true), cancellationToken);
 
         var now = DateTime.UtcNow;
+        if (latestMessages.FirstOrDefault() is { } lastMessage && lastMessage.CreatedAtUtc >= now)
+        {
+            // The clock can be behind the last answer, and the messages are sorted by their time.
+            now = lastMessage.CreatedAtUtc.AddMilliseconds(1);
+        }
         var userMessage = new AgentMessage
         {
             Id = Guid.NewGuid(),

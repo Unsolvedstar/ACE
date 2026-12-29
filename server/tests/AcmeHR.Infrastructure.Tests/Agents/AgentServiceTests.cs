@@ -86,6 +86,26 @@ public class AgentServiceTests
     }
 
     [Fact]
+    public async Task NextQuestion_ComesAfterTheLastAnswer_EvenIfTheClockSaysOtherwise()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var board = new BoardWithAssistant(dbContext);
+        var service = CreateService(dbContext, new PreparedModel());
+        await service.SendMessageAsync(board.Board.Id, board.Member.Id, new SendAgentMessageRequest("First"));
+        foreach (var message in dbContext.AgentMessages)
+        {
+            // As if the clock of the server had been set back since.
+            message.CreatedAtUtc = message.CreatedAtUtc.AddMinutes(5);
+        }
+        dbContext.SaveChanges();
+
+        await service.SendMessageAsync(board.Board.Id, board.Member.Id, new SendAgentMessageRequest("Second"));
+
+        var messages = (await service.GetMessagesAsync(board.Board.Id, board.Member.Id)).Value!;
+        Assert.Equal(["First", "Fine, thanks.", "Second", "Fine, thanks."], messages.Select(m => m.Content));
+    }
+
+    [Fact]
     public async Task Model_IsOnlyToldTheLatestMessages()
     {
         using var dbContext = TestDbContextFactory.Create();
