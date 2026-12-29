@@ -44,7 +44,7 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
         CreateKpiTemplateRequest request, CancellationToken cancellationToken = default)
     {
         var template = new KpiTemplate { Id = Guid.NewGuid(), Designation = request.Designation };
-        PopulateCategories(template, request);
+        template.Categories = BuildCategories(template.Id, request);
 
         dbContext.KpiTemplates.Add(template);
         await dbContext.SaveChangesAsync(cancellationToken);
@@ -71,7 +71,10 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
         // appraisals snapshot their own copy of the item text, so nothing downstream breaks.
         dbContext.KpiTemplateCategories.RemoveRange(template.Categories);
         template.Categories.Clear();
-        PopulateCategories(template, request);
+
+        // Added explicitly: they have ids already, so if they just turned up in a template that EF is
+        // tracking, it would take them for existing rows and try to update those.
+        dbContext.KpiTemplateCategories.AddRange(BuildCategories(template.Id, request));
 
         await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -101,11 +104,15 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
             return Result<KpiAppraisalDetailDto>.Failure("Employee profile not found.");
         }
 
-        var employee = await dbContext.Employees
-            .FirstOrDefaultAsync(e => e.EmployeeNumber == request.EmployeeNumber, cancellationToken);
+        var employee = await dbContext.Employees.FindByNumberAsync(request.EmployeeNumber, cancellationToken);
         if (employee is null)
         {
             return Result<KpiAppraisalDetailDto>.Failure($"No employee found with number '{request.EmployeeNumber}'.");
+        }
+
+        if (!employee.IsActive)
+        {
+            return Result<KpiAppraisalDetailDto>.Failure($"The account of {employee.FullName} has been deactivated.");
         }
 
         var template = await dbContext.KpiTemplates
@@ -117,21 +124,27 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
             return Result<KpiAppraisalDetailDto>.Failure("KPI template not found.");
         }
 
-        var blastingOfficer = await dbContext.Employees
-            .FirstOrDefaultAsync(e => e.EmployeeNumber == request.BlastingOfficerEmployeeNumber, cancellationToken);
-        if (blastingOfficer is null)
+        if (!template.IsActive)
         {
-            return Result<KpiAppraisalDetailDto>.Failure(
-                $"No employee found with number '{request.BlastingOfficerEmployeeNumber}' for Blasting Officer.");
+            return Result<KpiAppraisalDetailDto>.Failure("This KPI template is no longer in use.");
         }
 
-        var blastingEngineer = await dbContext.Employees
-            .FirstOrDefaultAsync(e => e.EmployeeNumber == request.BlastingEngineerEmployeeNumber, cancellationToken);
-        if (blastingEngineer is null)
+        var officerResult = await FindSignerAsync(
+            request.BlastingOfficerEmployeeNumber, "Blasting Officer", employee, cancellationToken);
+        if (!officerResult.Succeeded)
         {
-            return Result<KpiAppraisalDetailDto>.Failure(
-                $"No employee found with number '{request.BlastingEngineerEmployeeNumber}' for Blasting Engineer.");
+            return Result<KpiAppraisalDetailDto>.Failure(officerResult.Error!);
         }
+
+        var engineerResult = await FindSignerAsync(
+            request.BlastingEngineerEmployeeNumber, "Blasting Engineer", employee, cancellationToken);
+        if (!engineerResult.Succeeded)
+        {
+            return Result<KpiAppraisalDetailDto>.Failure(engineerResult.Error!);
+        }
+
+        var blastingOfficer = officerResult.Value!;
+        var blastingEngineer = engineerResult.Value!;
 
         var appraisal = new KpiAppraisal
         {
@@ -235,33 +248,15 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
     public async Task<Result<KpiAppraisalDetailDto>> SubmitCheckpointScoresAsync(
         Guid appraisalId, Guid submitterId, SubmitCheckpointScoresRequest request, CancellationToken cancellationToken = default)
     {
-        var appraisal = await LoadSingleAppraisalAsync(appraisalId, cancellationToken);
-        if (appraisal is null)
+        var loaded = await LoadForScoringAsync(
+            appraisalId, submitterId, request.Items.Select(entry => entry.ItemId), cancellationToken);
+        if (!loaded.Succeeded)
         {
-            return Result<KpiAppraisalDetailDto>.Failure("Appraisal not found.");
+            return Result<KpiAppraisalDetailDto>.Failure(loaded.Error!);
         }
 
-        if (appraisal.Status == KpiAppraisalStatus.Finalized)
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("This appraisal has already been finalized.");
-        }
-
-        var submitter = await dbContext.Employees.FindAsync([submitterId], cancellationToken);
-        if (submitter is null)
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("Employee profile not found.");
-        }
-
-        if (!CanScore(appraisal, submitter))
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("You are not authorized to score this appraisal.");
-        }
-
+        var appraisal = loaded.Value!;
         var itemsById = appraisal.Items.ToDictionary(i => i.Id);
-        if (request.Items.Any(entry => !itemsById.ContainsKey(entry.ItemId)))
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("One or more items do not belong to this appraisal.");
-        }
 
         foreach (var entry in request.Items)
         {
@@ -287,6 +282,7 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
             }
         }
 
+        TakeBackOfficerSignatureIfChanged(appraisal);
         appraisal.LastScoredAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
 
@@ -296,33 +292,15 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
     public async Task<Result<KpiAppraisalDetailDto>> SetItemFlagsAsync(
         Guid appraisalId, Guid submitterId, SetItemFlagsRequest request, CancellationToken cancellationToken = default)
     {
-        var appraisal = await LoadSingleAppraisalAsync(appraisalId, cancellationToken);
-        if (appraisal is null)
+        var loaded = await LoadForScoringAsync(
+            appraisalId, submitterId, request.Items.Select(entry => entry.ItemId), cancellationToken);
+        if (!loaded.Succeeded)
         {
-            return Result<KpiAppraisalDetailDto>.Failure("Appraisal not found.");
+            return Result<KpiAppraisalDetailDto>.Failure(loaded.Error!);
         }
 
-        if (appraisal.Status == KpiAppraisalStatus.Finalized)
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("This appraisal has already been finalized.");
-        }
-
-        var submitter = await dbContext.Employees.FindAsync([submitterId], cancellationToken);
-        if (submitter is null)
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("Employee profile not found.");
-        }
-
-        if (!CanScore(appraisal, submitter))
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("You are not authorized to update this appraisal.");
-        }
-
+        var appraisal = loaded.Value!;
         var itemsById = appraisal.Items.ToDictionary(i => i.Id);
-        if (request.Items.Any(entry => !itemsById.ContainsKey(entry.ItemId)))
-        {
-            return Result<KpiAppraisalDetailDto>.Failure("One or more items do not belong to this appraisal.");
-        }
 
         foreach (var entry in request.Items)
         {
@@ -331,6 +309,7 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
             item.Ability = entry.Ability;
         }
 
+        TakeBackOfficerSignatureIfChanged(appraisal);
         await dbContext.SaveChangesAsync(cancellationToken);
 
         return await BuildDetailResultAsync(appraisal, cancellationToken);
@@ -356,7 +335,12 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
             return Result<KpiAppraisalDetailDto>.Failure("Employee profile not found.");
         }
 
-        if (appraisal.BlastingOfficerEmployeeId != signerId && !CanSignInSomeonesPlace(appraisal, signer))
+        if (appraisal.EmployeeId == signerId)
+        {
+            return Result<KpiAppraisalDetailDto>.Failure("You cannot sign off your own appraisal.");
+        }
+
+        if (appraisal.BlastingOfficerEmployeeId != signerId && !CanSignInSomeonesPlace(signer))
         {
             return Result<KpiAppraisalDetailDto>.Failure("You are not the assigned Blasting Officer for this appraisal.");
         }
@@ -396,7 +380,12 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
             return Result<KpiAppraisalDetailDto>.Failure("Employee profile not found.");
         }
 
-        if (appraisal.BlastingEngineerEmployeeId != signerId && !CanSignInSomeonesPlace(appraisal, signer))
+        if (appraisal.EmployeeId == signerId)
+        {
+            return Result<KpiAppraisalDetailDto>.Failure("You cannot sign off your own appraisal.");
+        }
+
+        if (appraisal.BlastingEngineerEmployeeId != signerId && !CanSignInSomeonesPlace(signer))
         {
             return Result<KpiAppraisalDetailDto>.Failure("You are not the assigned Blasting Engineer for this appraisal.");
         }
@@ -447,15 +436,16 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
         return Result<byte[]>.Success(pdfBytes);
     }
 
-    private static void PopulateCategories(KpiTemplate template, CreateKpiTemplateRequest request)
+    private static List<KpiTemplateCategory> BuildCategories(Guid templateId, CreateKpiTemplateRequest request)
     {
+        var categories = new List<KpiTemplateCategory>();
         var categoryOrder = 0;
         foreach (var categoryRequest in request.Categories)
         {
             var category = new KpiTemplateCategory
             {
                 Id = Guid.NewGuid(),
-                KpiTemplateId = template.Id,
+                KpiTemplateId = templateId,
                 Name = categoryRequest.Name,
                 DisplayOrder = categoryOrder++,
             };
@@ -473,8 +463,80 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
                 });
             }
 
-            template.Categories.Add(category);
+            categories.Add(category);
         }
+
+        return categories;
+    }
+
+    private async Task<Result<Employee>> FindSignerAsync(
+        string employeeNumber, string signsAs, Employee appraised, CancellationToken cancellationToken)
+    {
+        var signer = await dbContext.Employees.FindByNumberAsync(employeeNumber, cancellationToken);
+        if (signer is null)
+        {
+            return Result<Employee>.Failure($"No employee found with number '{employeeNumber}' for {signsAs}.");
+        }
+
+        if (!signer.IsActive)
+        {
+            return Result<Employee>.Failure(
+                $"The account of {signer.FullName} has been deactivated, so they can't sign as {signsAs}.");
+        }
+
+        return signer.Id == appraised.Id
+            ? Result<Employee>.Failure($"{signer.FullName} can't sign their own appraisal as {signsAs}.")
+            : Result<Employee>.Success(signer);
+    }
+
+    private async Task<Result<KpiAppraisal>> LoadForScoringAsync(
+        Guid appraisalId, Guid submitterId, IEnumerable<Guid> itemIds, CancellationToken cancellationToken)
+    {
+        var appraisal = await LoadSingleAppraisalAsync(appraisalId, cancellationToken);
+        if (appraisal is null)
+        {
+            return Result<KpiAppraisal>.Failure("Appraisal not found.");
+        }
+
+        if (appraisal.Status == KpiAppraisalStatus.Finalized)
+        {
+            return Result<KpiAppraisal>.Failure("This appraisal has already been finalized.");
+        }
+
+        var submitter = await dbContext.Employees.FindAsync([submitterId], cancellationToken);
+        if (submitter is null)
+        {
+            return Result<KpiAppraisal>.Failure("Employee profile not found.");
+        }
+
+        if (appraisal.EmployeeId == submitterId)
+        {
+            return Result<KpiAppraisal>.Failure("You cannot score your own appraisal.");
+        }
+
+        if (!CanScore(appraisal, submitter))
+        {
+            return Result<KpiAppraisal>.Failure("You are not authorized to score this appraisal.");
+        }
+
+        return itemIds.Except(appraisal.Items.Select(i => i.Id)).Any()
+            ? Result<KpiAppraisal>.Failure("One or more items do not belong to this appraisal.")
+            : Result<KpiAppraisal>.Success(appraisal);
+    }
+
+    // The Blasting Officer signed for the scores as they were. If those change after all, the signature
+    // no longer covers them, so the officer has to sign again before the Blasting Engineer can.
+    private void TakeBackOfficerSignatureIfChanged(KpiAppraisal appraisal)
+    {
+        if (appraisal.Status != KpiAppraisalStatus.PendingBlastingEngineerSignOff || !dbContext.ChangeTracker.HasChanges())
+        {
+            return;
+        }
+
+        appraisal.BlastingOfficerSignedByEmployeeId = null;
+        appraisal.BlastingOfficerSignedAtUtc = null;
+        appraisal.BlastingOfficerSignatureImageData = null;
+        appraisal.Status = KpiAppraisalStatus.InProgress;
     }
 
     private async Task<List<KpiAppraisal>> LoadAppraisalsAsync(
@@ -616,9 +678,9 @@ public class KpiService(ApplicationDbContext dbContext) : IKpiService
     }
 
     // Lets HR or an Executive finish an appraisal whose assigned signer has left or can't sign. They
-    // sign as themselves, never as that person, and never on their own appraisal.
-    private static bool CanSignInSomeonesPlace(KpiAppraisal appraisal, Employee signer) =>
-        signer.Role is EmployeeRole.HR or EmployeeRole.Executive && appraisal.EmployeeId != signer.Id;
+    // sign as themselves, never as that person.
+    private static bool CanSignInSomeonesPlace(Employee signer) =>
+        signer.Role is EmployeeRole.HR or EmployeeRole.Executive;
 
     // Everyone whose name is needed to describe the sign-offs: who was assigned and who signed.
     private static IEnumerable<Guid> SignOffPeople(KpiAppraisal appraisal) =>

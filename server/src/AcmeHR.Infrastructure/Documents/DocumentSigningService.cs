@@ -10,11 +10,13 @@ public class DocumentSigningService : IDocumentSigningService
     private const double MarginPoints = 24;
     private const double SignatureWidthPoints = 140;
 
-    public byte[] StampSignature(byte[] sourceBytes, string sourceContentType, byte[] signaturePng, string signerCaption)
+    public byte[]? StampSignature(byte[] sourceBytes, string sourceContentType, byte[] signaturePng, string signerCaption)
     {
-        using var document = sourceContentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase)
-            ? OpenExistingPdf(sourceBytes)
-            : WrapImageInPdf(sourceBytes);
+        using var document = Open(sourceBytes, sourceContentType);
+        if (document is null)
+        {
+            return null;
+        }
 
         using var signatureStream = ToPubliclyVisibleStream(signaturePng);
         using var signatureImage = XImage.FromStream(signatureStream);
@@ -33,12 +35,28 @@ public class DocumentSigningService : IDocumentSigningService
             gfx.DrawString(
                 signerCaption, font, XBrushes.Black,
                 new XRect(x, y + signatureHeight + 2, SignatureWidthPoints, 12),
-                XStringFormats.TopLeft);
+                // Most captions are wider than the signature. This way they stay on the page.
+                XStringFormats.TopRight);
         }
 
         using var output = new MemoryStream();
         document.Save(output);
         return output.ToArray();
+    }
+
+    private static PdfDocument? Open(byte[] sourceBytes, string sourceContentType)
+    {
+        try
+        {
+            return sourceContentType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase)
+                ? OpenExistingPdf(sourceBytes)
+                : WrapImageInPdf(sourceBytes);
+        }
+        catch (Exception)
+        {
+            // PdfSharp has no single exception for a file that it can't read.
+            return null;
+        }
     }
 
     private static PdfDocument OpenExistingPdf(byte[] sourceBytes)

@@ -93,7 +93,8 @@ public record CreateKpiAppraisalRequest(
     DateOnly? Checkpoint3Date,
     DateOnly? Checkpoint4Date);
 
-public record KpiItemScoreEntry(Guid ItemId, int Score, string? Comment);
+/// <summary>Without a score, one given earlier is taken away again.</summary>
+public record KpiItemScoreEntry(Guid ItemId, int? Score, string? Comment);
 
 public record SubmitCheckpointScoresRequest(int CheckpointNumber, IReadOnlyList<KpiItemScoreEntry> Items);
 

@@ -8,5 +8,6 @@ public interface IDocumentSigningService
     /// (JPEG/PNG) are wrapped into a single-page PDF with the signature
     /// overlaid, so the result is always a PDF.
     /// </summary>
-    byte[] StampSignature(byte[] sourceBytes, string sourceContentType, byte[] signaturePng, string signerCaption);
+    /// <returns>Null if the document can't be opened: it is damaged, protected by a password, or not of this type.</returns>
+    byte[]? StampSignature(byte[] sourceBytes, string sourceContentType, byte[] signaturePng, string signerCaption);
 }

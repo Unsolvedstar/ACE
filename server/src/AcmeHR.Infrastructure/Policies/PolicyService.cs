@@ -185,6 +185,12 @@ public class PolicyService(
         var caption = $"Acknowledged by {acknowledgment.Employee!.FullName} on {acknowledgment.AcknowledgedAtUtc:d MMM yyyy}";
         var stamped = documentSigningService.StampSignature(
             download.Value!.Content, download.Value.ContentType, acknowledgment.SignatureImageData, caption);
+        if (stamped is null)
+        {
+            return Result<AttachmentContentDto>.Failure(
+                "The signature can't be added to this file, because the file is damaged or protected by a password. " +
+                "You can still download the file itself.");
+        }
 
         var signedFileName = $"{Path.GetFileNameWithoutExtension(download.Value.FileName)}-signed-{acknowledgment.Employee.FullName}.pdf";
         return Result<AttachmentContentDto>.Success(new AttachmentContentDto(signedFileName, "application/pdf", stamped));
