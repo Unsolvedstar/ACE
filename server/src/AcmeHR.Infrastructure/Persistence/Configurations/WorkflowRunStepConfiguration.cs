@@ -21,7 +21,7 @@ public class WorkflowRunStepConfiguration : IEntityTypeConfiguration<WorkflowRun
             .HasMaxLength(50);
 
         builder.Property(s => s.ErrorMessage)
-            .HasMaxLength(2000);
+            .HasMaxLength(WorkflowRunStep.MaxErrorMessageLength);
 
         builder.Property(s => s.Status)
             .HasConversion<string>()

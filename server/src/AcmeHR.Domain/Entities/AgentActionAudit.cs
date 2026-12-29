@@ -4,6 +4,9 @@ namespace AcmeHR.Domain.Entities;
 
 public class AgentActionAudit
 {
+    public const int MaxSummaryLength = 500;
+    public const int MaxResultDetailLength = 1000;
+
     public Guid Id { get; set; }
 
     public Guid BoardId { get; set; }

@@ -7,6 +7,7 @@ using AcmeHR.Application.Workflows;
 using AcmeHR.Infrastructure;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
@@ -27,7 +28,9 @@ builder.Host.UseSerilog((context, services, configuration) => configuration
     .Enrich.FromLogContext());
 
 // Add services to the container.
-builder.Services.AddControllers(options => options.Filters.Add<ValidationFilter>());
+builder.Services.AddControllers(options => options.Filters.Add<ValidationFilter>())
+    .ConfigureApiBehaviorOptions(options => options.InvalidModelStateResponseFactory = UnreadableRequest.ToResponse)
+    .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new UtcDateTimeConverter()));
 builder.Services.AddValidatorsFromAssemblyContaining<RegisterRequest>();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddSignalR();
@@ -44,6 +47,19 @@ builder.Services.AddCors(options =>
         .AllowAnyHeader()
         .AllowAnyMethod()
         .AllowCredentials());
+});
+
+// Behind nginx or the load balancer of a hosting company, every request seems to come from there. They pass on who
+// it's really from, and whether that was over HTTPS. This is only believed if it comes from inside a private
+// network, because anyone else could claim whatever they like.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = null; // There can be more than one of them in a row.
+    foreach (var privateNetwork in new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7" })
+    {
+        options.KnownNetworks.Add(Microsoft.AspNetCore.HttpOverrides.IPNetwork.Parse(privateNetwork));
+    }
 });
 
 builder.Services.AddRateLimiter(options =>
@@ -76,6 +92,7 @@ builder.Services.AddSwaggerGen();
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 app.UseSerilogRequestLogging();
 

@@ -413,7 +413,7 @@ public class IncidentServiceTests
 
         var result = await service.UpdateStatusAsync(submitted.Value!.Id, reviewer.Id, new UpdateIncidentStatusRequest(IncidentStatus.Reported, null));
 
-        Assert.False(result.Succeeded);
+        Assert.Equal("This incident is already reported. Reload the page to see its latest status.", result.Error);
     }
 
     [Fact]
@@ -428,6 +428,6 @@ public class IncidentServiceTests
 
         var result = await service.UpdateStatusAsync(submitted.Value.Id, reviewer.Id, new UpdateIncidentStatusRequest(IncidentStatus.UnderInvestigation, null));
 
-        Assert.False(result.Succeeded);
+        Assert.Equal("This incident is already closed. Reload the page to see its latest status.", result.Error);
     }
 }

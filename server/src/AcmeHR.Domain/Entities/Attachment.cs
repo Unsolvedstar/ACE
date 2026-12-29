@@ -4,6 +4,8 @@ namespace AcmeHR.Domain.Entities;
 
 public class Attachment
 {
+    public const int MaxFileNameLength = 255;
+
     public Guid Id { get; set; }
 
     public AttachmentEntityType EntityType { get; set; }

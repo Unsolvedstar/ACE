@@ -17,7 +17,7 @@ public class CertificateConfiguration : IEntityTypeConfiguration<Certificate>
             .HasMaxLength(200);
 
         builder.Property(c => c.Notes)
-            .HasMaxLength(1000);
+            .HasMaxLength(2000);
 
         builder.HasOne(c => c.Employee)
             .WithMany()

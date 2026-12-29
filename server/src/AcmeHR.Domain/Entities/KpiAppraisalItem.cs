@@ -7,7 +7,8 @@ public class KpiAppraisalItem
     public Guid KpiAppraisalId { get; set; }
     public KpiAppraisal? KpiAppraisal { get; set; }
 
-    public Guid KpiTemplateItemId { get; set; }
+    // Null once the template has been edited: that replaces all of its items.
+    public Guid? KpiTemplateItemId { get; set; }
     public KpiTemplateItem? KpiTemplateItem { get; set; }
 
     // Snapshotted at appraisal-creation time so later template edits never retroactively

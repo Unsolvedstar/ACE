@@ -18,7 +18,7 @@ public class PolicyConfiguration : IEntityTypeConfiguration<Policy>
 
         builder.Property(p => p.Content)
             .IsRequired()
-            .HasMaxLength(10000);
+            .HasMaxLength(20000);
 
         builder.HasOne(p => p.PublishedByEmployee)
             .WithMany()

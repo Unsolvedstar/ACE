@@ -13,11 +13,12 @@ public class AgentActionAuditConfiguration : IEntityTypeConfiguration<AgentActio
         builder.HasKey(a => a.Id);
 
         builder.Property(a => a.ArgumentsJson).IsRequired();
-        builder.Property(a => a.Summary).IsRequired().HasMaxLength(500);
-        builder.Property(a => a.ResultDetail).HasMaxLength(1000);
+        builder.Property(a => a.Summary).IsRequired().HasMaxLength(AgentActionAudit.MaxSummaryLength);
+        builder.Property(a => a.ResultDetail).HasMaxLength(AgentActionAudit.MaxResultDetailLength);
 
         builder.Property(a => a.ToolName).HasConversion<string>().HasMaxLength(30);
-        builder.Property(a => a.Status).HasConversion<string>().HasMaxLength(20);
+        // A decision only counts if nobody else has made one in the meantime.
+        builder.Property(a => a.Status).HasConversion<string>().HasMaxLength(20).IsConcurrencyToken();
 
         builder.HasOne(a => a.Board)
             .WithMany()

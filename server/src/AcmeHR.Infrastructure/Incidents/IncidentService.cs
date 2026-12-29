@@ -5,6 +5,7 @@ using AcmeHR.Application.Incidents;
 using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,9 +13,6 @@ namespace AcmeHR.Infrastructure.Incidents;
 
 public class IncidentService(ApplicationDbContext dbContext, INotificationService notificationService) : IIncidentService
 {
-    // Matches the Notifications.Message column. A long title, location and name can add up to more.
-    private const int MaxAlertLength = 500;
-
     public async Task<Result<IncidentReportDto>> SubmitAsync(
         Guid reporterEmployeeId, SubmitIncidentReportRequest request, CancellationToken cancellationToken = default)
     {
@@ -118,7 +116,7 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
         if (request.Status <= entity.Status)
         {
             return Result<IncidentReportDto>.Failure(
-                $"Cannot move an incident from {entity.Status} back to or repeat {request.Status}.");
+                $"This incident is already {entity.Status.ToWords().ToLowerInvariant()}. Reload the page to see its latest status.");
         }
 
         var now = DateTime.UtcNow;
@@ -144,7 +142,7 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
 
         await notificationService.CreateAsync(
             entity.EmployeeId,
-            $"Your incident report \"{entity.Title}\" is now {IncidentStatusLabel(entity.Status)}.",
+            $"Your incident report \"{entity.Title}\" is now {entity.Status.ToWords().ToLowerInvariant()}.",
             "/incidents",
             cancellationToken);
 
@@ -169,8 +167,7 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
     private async Task AddAlertsAsync(IncidentReport incident, Employee reporter, CancellationToken cancellationToken)
     {
         var isSerious = incident.Severity is IncidentSeverity.High or IncidentSeverity.Critical;
-        var message = Shorten(
-            $"{incident.Severity} incident reported by {reporter.FullName}: \"{incident.Title}\" at {incident.Location}.");
+        var message = $"{incident.Severity} incident reported by {reporter.FullName}: \"{incident.Title}\" at {incident.Location}.";
 
         var reviewerIds = await dbContext.Employees
             .Where(e => e.IsActive && e.Id != reporter.Id
@@ -190,25 +187,6 @@ public class IncidentService(ApplicationDbContext dbContext, INotificationServic
             notificationService.AddForMany([managerId], message, link: null);
         }
     }
-
-    private static string Shorten(string message)
-    {
-        if (message.Length <= MaxAlertLength)
-        {
-            return message;
-        }
-
-        // Never cut an emoji or other two-part character in half: the database would refuse the text.
-        var end = MaxAlertLength - 1;
-        return message[..(char.IsHighSurrogate(message[end - 1]) ? end - 1 : end)] + "…";
-    }
-
-    private static string IncidentStatusLabel(IncidentStatus status) => status switch
-    {
-        IncidentStatus.UnderInvestigation => "under investigation",
-        IncidentStatus.Closed => "closed",
-        _ => status.ToString(),
-    };
 
     private async Task<IReadOnlyList<IncidentReportDto>> ToDtosAsync(
         IReadOnlyList<IncidentReport> entities, CancellationToken cancellationToken)

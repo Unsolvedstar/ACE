@@ -31,9 +31,11 @@ public class IncidentReportConfiguration : IEntityTypeConfiguration<IncidentRepo
             .HasConversion<string>()
             .HasMaxLength(20);
 
+        // A decision only counts if nobody else has made one in the meantime.
         builder.Property(r => r.Status)
             .HasConversion<string>()
-            .HasMaxLength(30);
+            .HasMaxLength(30)
+            .IsConcurrencyToken();
 
         builder.HasOne(r => r.Employee)
             .WithMany()

@@ -14,21 +14,23 @@ public class PpeRequestConfiguration : IEntityTypeConfiguration<PpeRequest>
 
         builder.Property(r => r.Reason)
             .IsRequired()
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
         builder.Property(r => r.Size)
-            .HasMaxLength(20);
+            .HasMaxLength(50);
 
         builder.Property(r => r.RejectionReason)
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
         builder.Property(r => r.ItemType)
             .HasConversion<string>()
             .HasMaxLength(30);
 
+        // A decision only counts if nobody else has made one in the meantime.
         builder.Property(r => r.Status)
             .HasConversion<string>()
-            .HasMaxLength(20);
+            .HasMaxLength(20)
+            .IsConcurrencyToken();
 
         builder.HasOne(r => r.Employee)
             .WithMany()

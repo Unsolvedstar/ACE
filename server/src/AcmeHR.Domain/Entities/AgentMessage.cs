@@ -4,6 +4,8 @@ namespace AcmeHR.Domain.Entities;
 
 public class AgentMessage
 {
+    public const int MaxContentLength = 4000;
+
     public Guid Id { get; set; }
 
     public Guid ConversationId { get; set; }

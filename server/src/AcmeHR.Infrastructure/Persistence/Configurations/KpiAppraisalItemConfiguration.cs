@@ -32,7 +32,7 @@ public class KpiAppraisalItemConfiguration : IEntityTypeConfiguration<KpiApprais
         builder.HasOne(i => i.KpiTemplateItem)
             .WithMany()
             .HasForeignKey(i => i.KpiTemplateItemId)
-            .OnDelete(DeleteBehavior.Restrict);
+            .OnDelete(DeleteBehavior.SetNull);
 
         builder.HasIndex(i => i.KpiAppraisalId);
     }

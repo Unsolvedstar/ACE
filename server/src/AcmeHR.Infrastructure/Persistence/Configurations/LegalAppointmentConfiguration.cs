@@ -18,21 +18,23 @@ public class LegalAppointmentConfiguration : IEntityTypeConfiguration<LegalAppoi
 
         builder.Property(p => p.Description)
             .IsRequired()
-            .HasMaxLength(1000);
+            .HasMaxLength(4000);
 
         builder.Property(p => p.RejectionReason)
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
         builder.Property(p => p.RevokedNotes)
-            .HasMaxLength(1000);
+            .HasMaxLength(2000);
 
         builder.Property(p => p.AppointmentType)
             .HasConversion<string>()
             .HasMaxLength(40);
 
+        // A decision only counts if nobody else has made one in the meantime.
         builder.Property(p => p.Status)
             .HasConversion<string>()
-            .HasMaxLength(20);
+            .HasMaxLength(20)
+            .IsConcurrencyToken();
 
         builder.HasOne(p => p.Employee)
             .WithMany()

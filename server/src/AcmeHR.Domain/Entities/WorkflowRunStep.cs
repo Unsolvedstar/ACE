@@ -4,6 +4,8 @@ namespace AcmeHR.Domain.Entities;
 
 public class WorkflowRunStep
 {
+    public const int MaxErrorMessageLength = 2000;
+
     public Guid Id { get; set; }
 
     public Guid WorkflowRunId { get; set; }

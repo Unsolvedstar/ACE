@@ -32,6 +32,7 @@ using AcmeHR.Infrastructure.Auth;
 using AcmeHR.Infrastructure.Identity;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -200,10 +201,12 @@ public static class DependencyInjection
             client.Timeout = TimeSpan.FromSeconds(15);
         });
 
-        // No credential vault in this pass - only per-node webhook URLs/headers need protecting
-        // at rest (see WorkflowGraphSecretProtector), and Data Protection is the built-in way to
-        // do that without a new dependency.
-        services.AddDataProtection();
+        // Protects the addresses and headers of webhooks (see WorkflowGraphSecretProtector) and the links to
+        // reset a password. The keys are kept in the database: next to the app they would be gone after every
+        // redeploy, and nothing that was protected with them could be read any more.
+        services.AddDataProtection()
+            .SetApplicationName("AcmeHR")
+            .PersistKeysToDbContext<ApplicationDbContext>();
 
         services.AddHostedService<Auth.RefreshTokenCleanupService>();
         services.AddHostedService<Workflows.WorkflowExecutionWorker>();
