@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { CheckCircle2, ClipboardList, Clock, Plus, ShieldAlert } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { getSignature } from "../api/account";
@@ -13,17 +13,24 @@ import {
   getManagedKpiAppraisals,
   getMyKpiAppraisals,
 } from "../api/kpi";
+import { Dialog } from "../components/Dialog";
 import { KpiAppraisalSummaryCard } from "../components/KpiAppraisalSummaryCard";
 import { KpiAvatar } from "../components/KpiAvatar";
 import { KpiScoreEntryPanel } from "../components/KpiScoreEntryPanel";
 import { KpiSignOffPanel } from "../components/KpiSignOffPanel";
 import { KpiSkeletonCard, KpiSkeletonRow, KpiSkeletonStat } from "../components/KpiSkeletons";
 import { KpiStatusBadge } from "../components/KpiStatusBadge";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
 import { useCountUp } from "../lib/useCountUp";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole } from "../types/auth";
 import { KpiAppraisalStatus, type KpiAppraisalDetailDto, type KpiAppraisalSummaryDto, type KpiTemplateSummaryDto } from "../types/kpi";
 import { sanitizeEmployeeNumber } from "../utils/textInput";
+
+const emptyListClasses =
+  "rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500";
 
 const initialForm = {
   employeeNumber: "",
@@ -63,6 +70,7 @@ function StatPill({ label, value, icon: Icon, color }: StatPillProps) {
 
 export function KpiAppraisalsPage() {
   const { session } = useAuth();
+  const { showSuccess, showError } = useToast();
   const isHR = session?.role === EmployeeRole.HR;
   const isLineManager = session?.role === EmployeeRole.LineManager;
 
@@ -71,7 +79,6 @@ export function KpiAppraisalsPage() {
   const [allAppraisals, setAllAppraisals] = useState<KpiAppraisalSummaryDto[]>([]);
   const [pendingSignOff, setPendingSignOff] = useState<KpiAppraisalSummaryDto[]>([]);
   const [templates, setTemplates] = useState<KpiTemplateSummaryDto[]>([]);
-  const [isLoadingLists, setIsLoadingLists] = useState(true);
 
   const [selectedAppraisal, setSelectedAppraisal] = useState<KpiAppraisalDetailDto | null>(null);
   const [isLoadingDetail, setIsLoadingDetail] = useState(false);
@@ -82,36 +89,21 @@ export function KpiAppraisalsPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const requests: Promise<unknown>[] = [
-        getMyKpiAppraisals().then(setMyAppraisals),
-        getKpiAppraisalsPendingMySignOff().then(setPendingSignOff),
-      ];
-      if (isLineManager) requests.push(getManagedKpiAppraisals().then(setManagedAppraisals));
-      if (isHR) {
-        requests.push(getAllKpiAppraisals().then(setAllAppraisals));
-        requests.push(getKpiTemplates().then(setTemplates));
-      }
-      await Promise.all(requests);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsLoadingLists(false);
+  const load = useCallback(async () => {
+    const requests: Promise<unknown>[] = [
+      getMyKpiAppraisals().then(setMyAppraisals),
+      getKpiAppraisalsPendingMySignOff().then(setPendingSignOff),
+      getSignature().then((signature) => setHasSavedSignature(signature.hasSignature)),
+    ];
+    if (isLineManager) requests.push(getManagedKpiAppraisals().then(setManagedAppraisals));
+    if (isHR) {
+      requests.push(getAllKpiAppraisals().then(setAllAppraisals));
+      requests.push(getKpiTemplates().then((all) => setTemplates(all.filter((template) => template.isActive))));
     }
+    await Promise.all(requests);
   }, [isLineManager, isHR]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
-
-  useEffect(() => {
-    getSignature()
-      .then((signature) => setHasSavedSignature(signature.hasSignature))
-      .catch(() => {
-        // Assume a signature exists so the pad doesn't flash in for the common case.
-      });
-  }, []);
+  const page = useLoad(load);
+  const isLoadingLists = page.status === "loading";
 
   const statsSource = isHR ? allAppraisals : isLineManager ? managedAppraisals : myAppraisals;
   const stats = useMemo(
@@ -126,12 +118,11 @@ export function KpiAppraisalsPage() {
 
   async function handleScoreClick(id: string) {
     setIsLoadingDetail(true);
-    setError(null);
     try {
       const detail = await getKpiAppraisalById(id);
       setSelectedAppraisal(detail);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     } finally {
       setIsLoadingDetail(false);
     }
@@ -139,12 +130,18 @@ export function KpiAppraisalsPage() {
 
   async function handleScoreSaved(updated: KpiAppraisalDetailDto) {
     setSelectedAppraisal(updated);
-    await loadAll();
+    await page.reload();
   }
 
   async function handleSignOffComplete() {
-    setHasSavedSignature(true);
-    await loadAll();
+    showSuccess("You signed the appraisal.");
+    await page.reload();
+  }
+
+  function closeCreateForm() {
+    setForm(initialForm);
+    setError(null);
+    setIsCreateOpen(false);
   }
 
   async function handleCreateSubmit() {
@@ -163,9 +160,9 @@ export function KpiAppraisalsPage() {
         checkpoint3Date: form.checkpoint3Date || undefined,
         checkpoint4Date: form.checkpoint4Date || undefined,
       });
-      setForm(initialForm);
-      setIsCreateOpen(false);
-      await loadAll();
+      closeCreateForm();
+      showSuccess("The appraisal was created.");
+      await page.reload();
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -279,12 +276,12 @@ export function KpiAppraisalsPage() {
     try {
       await downloadKpiAppraisalPdf(appraisal.id, `kpi-appraisal-${appraisal.employeeName}-${appraisal.periodLabel}.pdf`);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     }
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {isLoadingLists ? (
@@ -316,31 +313,28 @@ export function KpiAppraisalsPage() {
       </div>
 
       {isCreateOpen && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-ink-950/60 px-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl font-['Inter']">
-            <h3 className="mb-4 text-sm font-semibold text-slate-900">Create KPI appraisal</h3>
-            {templates.length === 0 ? (
-              <p className="text-sm text-slate-500">No KPI templates available yet.</p>
-            ) : (
-              <StepForm
-                theme="dark"
-                steps={createSteps}
-                onSubmit={handleCreateSubmit}
-                submitLabel="Create appraisal"
-                submittingLabel="Creating..."
-                isSubmitting={isSubmitting}
-                error={error}
-              />
-            )}
-            <button
-              type="button"
-              onClick={() => setIsCreateOpen(false)}
-              className="mt-3 text-xs text-slate-500 hover:text-slate-600 hover:underline"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+        <Dialog title="Create KPI appraisal">
+          {templates.length === 0 ? (
+            <EmptyNote className="text-sm text-slate-500">No KPI templates available yet.</EmptyNote>
+          ) : (
+            <StepForm
+              theme="dark"
+              steps={createSteps}
+              onSubmit={handleCreateSubmit}
+              submitLabel="Create appraisal"
+              submittingLabel="Creating..."
+              isSubmitting={isSubmitting}
+              error={error}
+            />
+          )}
+          <button
+            type="button"
+            onClick={closeCreateForm}
+            className="mt-3 text-xs text-slate-500 hover:text-slate-600 hover:underline"
+          >
+            Cancel
+          </button>
+        </Dialog>
       )}
 
       {pendingSignOff.length > 0 && (
@@ -351,13 +345,11 @@ export function KpiAppraisalsPage() {
               <KpiAppraisalSummaryCard
                 key={appraisal.id}
                 appraisal={appraisal}
-                onError={setError}
                 footer={
                   <KpiSignOffPanel
                     appraisal={appraisal}
                     hasSavedSignature={hasSavedSignature}
                     onSigned={() => void handleSignOffComplete()}
-                    onError={setError}
                   />
                 }
               />
@@ -368,6 +360,7 @@ export function KpiAppraisalsPage() {
 
       {selectedAppraisal && (
         <KpiScoreEntryPanel
+          key={selectedAppraisal.id}
           appraisal={selectedAppraisal}
           onSaved={handleScoreSaved}
           onCancel={() => setSelectedAppraisal(null)}
@@ -383,25 +376,24 @@ export function KpiAppraisalsPage() {
               <KpiSkeletonCard />
             </div>
           ) : managedAppraisals.length === 0 ? (
-            <p className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
-              No appraisals for your team yet.
-            </p>
+            <EmptyNote className={emptyListClasses}>No appraisals for your team yet.</EmptyNote>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
               {managedAppraisals.map((appraisal) => (
                 <KpiAppraisalSummaryCard
                   key={appraisal.id}
                   appraisal={appraisal}
-                  onError={setError}
                   actions={
-                    <button
-                      type="button"
-                      disabled={isLoadingDetail}
-                      onClick={() => handleScoreClick(appraisal.id)}
-                      className="rounded-lg bg-gold-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
-                    >
-                      Score
-                    </button>
+                    appraisal.status !== KpiAppraisalStatus.Finalized && (
+                      <button
+                        type="button"
+                        disabled={isLoadingDetail}
+                        onClick={() => handleScoreClick(appraisal.id)}
+                        className="rounded-lg bg-gold-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
+                      >
+                        Score
+                      </button>
+                    )
                   }
                 />
               ))}
@@ -436,8 +428,8 @@ export function KpiAppraisalsPage() {
                     </tr>
                   ) : allAppraisals.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-4 py-8 text-center text-slate-500">
-                        No appraisals created yet.
+                      <td colSpan={5}>
+                        <EmptyNote className="px-4 py-8 text-center text-slate-500">No appraisals created yet.</EmptyNote>
                       </td>
                     </tr>
                   ) : (
@@ -467,14 +459,16 @@ export function KpiAppraisalsPage() {
                             >
                               PDF
                             </button>
-                            <button
-                              type="button"
-                              disabled={isLoadingDetail}
-                              onClick={() => handleScoreClick(appraisal.id)}
-                              className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
-                            >
-                              Score
-                            </button>
+                            {appraisal.status !== KpiAppraisalStatus.Finalized && (
+                              <button
+                                type="button"
+                                disabled={isLoadingDetail}
+                                onClick={() => handleScoreClick(appraisal.id)}
+                                className="rounded-lg border border-slate-300 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                Score
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
@@ -494,19 +488,15 @@ export function KpiAppraisalsPage() {
             <KpiSkeletonCard />
           </div>
         ) : myAppraisals.length === 0 ? (
-          <p className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
-            No KPI appraisals yet.
-          </p>
+          <EmptyNote className={emptyListClasses}>No KPI appraisals yet.</EmptyNote>
         ) : (
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             {myAppraisals.map((appraisal) => (
-              <KpiAppraisalSummaryCard key={appraisal.id} appraisal={appraisal} onError={setError} />
+              <KpiAppraisalSummaryCard key={appraisal.id} appraisal={appraisal} />
             ))}
           </div>
         )}
       </section>
-
-      {error && !isCreateOpen && <p className="text-sm text-red-600">{error}</p>}
-    </div>
+    </LoadStatus>
   );
 }

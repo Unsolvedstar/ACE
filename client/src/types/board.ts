@@ -132,6 +132,8 @@ export interface CreateBoardTaskRequest {
   description?: string;
   assigneeEmployeeId?: string;
   dueDate?: string;
+  /** Todo, unless it says otherwise. */
+  status?: BoardTaskStatus;
 }
 
 export interface UpdateBoardTaskRequest {

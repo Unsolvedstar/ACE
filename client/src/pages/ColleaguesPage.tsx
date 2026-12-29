@@ -7,6 +7,10 @@ import { extractErrorMessage } from "../api/client";
 import { PersonAvatar } from "../components/boards/PersonAvatar";
 import { KpiSkeletonCard } from "../components/KpiSkeletons";
 import { ConfirmDialog } from "../components/ConfirmDialog";
+import { Dialog } from "../components/Dialog";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
+import { useToast } from "../components/ToastProvider";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole, EmployeeRoleLabels } from "../types/auth";
 import type { EmployeeSummaryDto } from "../types/employee";
 
@@ -15,14 +19,14 @@ const ASSIGNABLE_ROLES = Object.values(EmployeeRole).filter((v): v is EmployeeRo
 
 export function ColleaguesPage() {
   const { session } = useAuth();
+  const { showSuccess, showError } = useToast();
   const isHR = session?.role === EmployeeRole.HR;
 
   const [employees, setEmployees] = useState<EmployeeSummaryDto[]>([]);
   const [totalCount, setTotalCount] = useState(0);
-  const [page, setPage] = useState(1);
-  const [search, setSearch] = useState("");
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [searchInput, setSearchInput] = useState("");
+  // Together, because another search always starts at the first page again.
+  const [{ search, page }, setQuery] = useState({ search: "", page: 1 });
   const [generatingId, setGeneratingId] = useState<string | null>(null);
 
   const [roleTarget, setRoleTarget] = useState<EmployeeSummaryDto | null>(null);
@@ -33,29 +37,34 @@ export function ColleaguesPage() {
   const [statusTarget, setStatusTarget] = useState<EmployeeSummaryDto | null>(null);
   const [isSavingStatus, setIsSavingStatus] = useState(false);
 
-  const load = useCallback(async () => {
-    setIsLoading(true);
-    try {
+  const goToPage = (next: number) => setQuery((prev) => ({ ...prev, page: next }));
+
+  // Waits for a pause in the typing.
+  useEffect(() => {
+    const timeout = setTimeout(() => {
+      const next = searchInput.trim();
+      setQuery((prev) => (prev.search === next ? prev : { search: next, page: 1 }));
+    }, 300);
+    return () => clearTimeout(timeout);
+  }, [searchInput]);
+
+  const load = useCallback(
+    async (isCurrent: () => boolean) => {
       const result = await getEmployees({ search: search || undefined, page, pageSize: PAGE_SIZE });
+      if (!isCurrent()) return;
       setEmployees(result.items);
       setTotalCount(result.totalCount);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsLoading(false);
-    }
-  }, [search, page]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+    },
+    [search, page],
+  );
+  const colleagues = useLoad(load);
 
   async function handleDownloadPdf(employee: EmployeeSummaryDto) {
     setGeneratingId(employee.id);
     try {
       await downloadEmployeePerformancePdf(employee.id, employee.fullName);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     } finally {
       setGeneratingId(null);
     }
@@ -75,6 +84,7 @@ export function ColleaguesPage() {
       const updated = await setEmployeeRole(roleTarget.id, { role: pendingRole });
       setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
       setRoleTarget(null);
+      showSuccess(`${updated.fullName} is now ${EmployeeRoleLabels[updated.role]}.`);
     } catch (err) {
       setRoleError(extractErrorMessage(err));
     } finally {
@@ -89,8 +99,9 @@ export function ColleaguesPage() {
       const updated = await setEmployeeActiveStatus(statusTarget.id, { isActive: !statusTarget.isActive });
       setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
       setStatusTarget(null);
+      showSuccess(`${updated.fullName} was ${updated.isActive ? "reactivated" : "deactivated"}.`);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     } finally {
       setIsSavingStatus(false);
     }
@@ -101,43 +112,40 @@ export function ColleaguesPage() {
       const updated = await dismissRequestedRole(employee.id);
       setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     }
   }
 
   async function handleApproveRequestedRole(employee: EmployeeSummaryDto) {
-    if (!employee.requestedRole) return;
+    if (employee.requestedRole === null) return;
     try {
       const updated = await setEmployeeRole(employee.id, { role: employee.requestedRole });
       setEmployees((prev) => prev.map((e) => (e.id === updated.id ? updated : e)));
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     }
   }
 
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={colleagues} className="stagger-children flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-slate-900">Colleagues</h2>
         <div className="relative w-full max-w-xs">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
           <input
-            value={search}
-            onChange={(e) => {
-              setPage(1);
-              setSearch(e.target.value);
-            }}
+            type="search"
+            aria-label="Search colleagues"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
             placeholder="Search colleagues..."
             className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
           />
         </div>
       </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
-
-      {isLoading ? (
+      {colleagues.status === "loading" ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           <KpiSkeletonCard />
           <KpiSkeletonCard />
@@ -145,9 +153,9 @@ export function ColleaguesPage() {
           <KpiSkeletonCard />
         </div>
       ) : employees.length === 0 ? (
-        <p className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
+        <EmptyNote className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
           No colleagues found.
-        </p>
+        </EmptyNote>
       ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {employees.map((employee) => (
@@ -158,7 +166,7 @@ export function ColleaguesPage() {
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2.5">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <PersonAvatar name={employee.fullName} size={40} />
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-slate-900">{employee.fullName}</p>
@@ -218,6 +226,8 @@ export function ColleaguesPage() {
                   <button
                     type="button"
                     onClick={() => setStatusTarget(employee)}
+                    aria-label={`${employee.isActive ? "Deactivate" : "Reactivate"} ${employee.fullName}`}
+                    title={employee.isActive ? "Deactivate" : "Reactivate"}
                     className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 transition-colors hover:bg-slate-50"
                   >
                     <UserCog className="h-3.5 w-3.5" />
@@ -234,7 +244,8 @@ export function ColleaguesPage() {
           <button
             type="button"
             disabled={page <= 1}
-            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            aria-label="Previous page"
+            onClick={() => goToPage(page - 1)}
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-30"
           >
             <ChevronLeft className="h-4 w-4" />
@@ -245,7 +256,8 @@ export function ColleaguesPage() {
           <button
             type="button"
             disabled={page >= totalPages}
-            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            aria-label="Next page"
+            onClick={() => goToPage(page + 1)}
             className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-300 text-slate-600 transition-colors hover:bg-slate-50 disabled:opacity-30"
           >
             <ChevronRight className="h-4 w-4" />
@@ -254,40 +266,38 @@ export function ColleaguesPage() {
       )}
 
       {roleTarget && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-ink-950/60 px-4">
-          <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl font-['Inter']">
-            <h3 className="mb-4 text-sm font-semibold text-slate-900">Change role — {roleTarget.fullName}</h3>
-            <select
-              value={pendingRole}
-              onChange={(e) => setPendingRole(Number(e.target.value) as EmployeeRole)}
-              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-gold-500 focus:outline-none"
+        <Dialog title={`Change role — ${roleTarget.fullName}`} width="max-w-sm">
+          <select
+            aria-label="Role"
+            value={pendingRole}
+            onChange={(e) => setPendingRole(Number(e.target.value) as EmployeeRole)}
+            className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 focus:border-gold-500 focus:outline-none"
+          >
+            {ASSIGNABLE_ROLES.map((role) => (
+              <option key={role} value={role}>
+                {EmployeeRoleLabels[role]}
+              </option>
+            ))}
+          </select>
+          {roleError && <p className="mt-2 text-sm text-red-600">{roleError}</p>}
+          <div className="mt-4 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isSavingRole || pendingRole === roleTarget.role}
+              onClick={handleSaveRole}
+              className="rounded-lg bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
             >
-              {ASSIGNABLE_ROLES.map((role) => (
-                <option key={role} value={role}>
-                  {EmployeeRoleLabels[role]}
-                </option>
-              ))}
-            </select>
-            {roleError && <p className="mt-2 text-sm text-red-600">{roleError}</p>}
-            <div className="mt-4 flex items-center gap-2">
-              <button
-                type="button"
-                disabled={isSavingRole || pendingRole === roleTarget.role}
-                onClick={handleSaveRole}
-                className="rounded-lg bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
-              >
-                {isSavingRole ? "Saving..." : "Save"}
-              </button>
-              <button
-                type="button"
-                onClick={() => setRoleTarget(null)}
-                className="text-xs text-slate-500 hover:text-slate-600 hover:underline"
-              >
-                Cancel
-              </button>
-            </div>
+              {isSavingRole ? "Saving..." : "Save"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setRoleTarget(null)}
+              className="text-xs text-slate-500 hover:text-slate-600 hover:underline"
+            >
+              Cancel
+            </button>
           </div>
-        </div>
+        </Dialog>
       )}
 
       {statusTarget && (
@@ -304,6 +314,6 @@ export function ColleaguesPage() {
           onCancel={() => setStatusTarget(null)}
         />
       )}
-    </div>
+    </LoadStatus>
   );
 }

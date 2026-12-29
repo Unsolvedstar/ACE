@@ -1,11 +1,11 @@
 import { CalendarDays, CheckCircle2, Pencil, Trash2 } from "lucide-react";
 import { PersonAvatar } from "./PersonAvatar";
-import { formatDate } from "../../lib/format";
+import { formatDate, today } from "../../lib/format";
 import { BoardTaskStatus, type BoardTaskDto } from "../../types/board";
 
 function isOverdue(task: BoardTaskDto): boolean {
   if (!task.dueDate || task.status === BoardTaskStatus.Done) return false;
-  return task.dueDate < new Date().toISOString().slice(0, 10);
+  return task.dueDate < today();
 }
 
 interface TaskCardProps {
@@ -69,6 +69,15 @@ export function TaskCard({
           <div className="mt-2 flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
             <CheckCircle2 className="h-3.5 w-3.5" />
             Completed
+            {canChangeStatus && (
+              <button
+                type="button"
+                onClick={() => onMoveStatus(BoardTaskStatus.InProgress)}
+                className="ml-2 rounded-full border border-slate-300 px-2 py-0.5 text-[10px] font-medium text-slate-600 transition-colors hover:bg-slate-50"
+              >
+                Reopen
+              </button>
+            )}
           </div>
         ) : (
           canChangeStatus && (
@@ -95,7 +104,8 @@ export function TaskCard({
       </div>
 
       {(canEdit || canDelete) && (
-        <div className="flex shrink-0 flex-col gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+        // Only visible while the mouse is on the card, except where there is no mouse.
+        <div className="flex shrink-0 flex-col gap-1 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:hover)]:opacity-0">
           {canEdit && (
             <button
               type="button"

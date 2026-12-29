@@ -1,9 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { setKpiItemFlags, submitKpiCheckpointScores } from "../api/kpi";
 import { extractErrorMessage } from "../api/client";
 import { StepForm, type WizardStep } from "./StepForm";
+import { useToast } from "./ToastProvider";
 import { formatDate } from "../lib/format";
-import type { KpiAppraisalDetailDto, KpiAppraisalItemDto } from "../types/kpi";
+import { KpiAppraisalStatus, type KpiAppraisalDetailDto, type KpiAppraisalItemDto } from "../types/kpi";
 
 interface ScoreEntry {
   score: number | null;
@@ -14,6 +15,8 @@ interface FlagEntry {
   inPlace: boolean | null;
   ability: boolean | null;
 }
+
+const CHECKPOINTS = [1, 2, 3, 4];
 
 const scoreChipColor: Record<number, string> = {
   1: "bg-red-600 text-white border-red-600",
@@ -47,39 +50,50 @@ function checkpointDate(appraisal: KpiAppraisalDetailDto, checkpoint: number): s
   }
 }
 
+function buildScores(items: KpiAppraisalItemDto[], checkpoint: number): Record<string, ScoreEntry> {
+  return Object.fromEntries(
+    items.map((item) => {
+      const { score, comment } = checkpointField(item, checkpoint);
+      return [item.id, { score, comment: comment ?? "" }];
+    }),
+  );
+}
+
+function buildFlags(items: KpiAppraisalItemDto[]): Record<string, FlagEntry> {
+  return Object.fromEntries(items.map((item) => [item.id, { inPlace: item.inPlace, ability: item.ability }]));
+}
+
 interface KpiScoreEntryPanelProps {
   appraisal: KpiAppraisalDetailDto;
   onSaved: (updated: KpiAppraisalDetailDto) => void;
   onCancel: () => void;
 }
 
+/** Give this the appraisal's id as its key: what has been filled in so far belongs to that appraisal only. */
 export function KpiScoreEntryPanel({ appraisal, onSaved, onCancel }: KpiScoreEntryPanelProps) {
+  const { showSuccess } = useToast();
   const [checkpoint, setCheckpoint] = useState(1);
-  const [scores, setScores] = useState<Record<string, ScoreEntry>>(() => buildScores(appraisal, 1));
-  const [flags, setFlags] = useState<Record<string, FlagEntry>>(() => buildFlags(appraisal));
+  // Of all reviews, so that looking at another one doesn't throw away what hasn't been saved yet.
+  const [scoresByCheckpoint, setScoresByCheckpoint] = useState(() =>
+    Object.fromEntries(CHECKPOINTS.map((cp) => [cp, buildScores(appraisal.items, cp)])),
+  );
+  const [flags, setFlags] = useState(() => buildFlags(appraisal.items));
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
 
-  function buildScores(source: KpiAppraisalDetailDto, cp: number): Record<string, ScoreEntry> {
-    const map: Record<string, ScoreEntry> = {};
-    for (const item of source.items) {
-      const field = checkpointField(item, cp);
-      map[item.id] = { score: field.score, comment: field.comment ?? "" };
-    }
-    return map;
-  }
+  // It opens above the list, which can be far away from the button that was clicked.
+  useEffect(() => {
+    panelRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  }, []);
 
-  function buildFlags(source: KpiAppraisalDetailDto): Record<string, FlagEntry> {
-    const map: Record<string, FlagEntry> = {};
-    for (const item of source.items) {
-      map[item.id] = { inPlace: item.inPlace, ability: item.ability };
-    }
-    return map;
-  }
+  const scores = scoresByCheckpoint[checkpoint];
 
-  function handleCheckpointChange(next: number) {
-    setCheckpoint(next);
-    setScores(buildScores(appraisal, next));
+  function changeScore(itemId: string, change: Partial<ScoreEntry>) {
+    setScoresByCheckpoint((prev) => ({
+      ...prev,
+      [checkpoint]: { ...prev[checkpoint], [itemId]: { ...prev[checkpoint][itemId], ...change } },
+    }));
   }
 
   const categories = useMemo(() => {
@@ -99,22 +113,23 @@ export function KpiScoreEntryPanel({ appraisal, onSaved, onCancel }: KpiScoreEnt
     setError(null);
     setIsSubmitting(true);
     try {
-      const scoreItems = Object.entries(scores)
-        .filter(([, entry]) => entry.score !== null)
-        .map(([itemId, entry]) => ({ itemId, score: entry.score!, comment: entry.comment || undefined }));
-
+      // Only what was changed here: someone else may be filling in the rest.
       let updated = appraisal;
-      if (scoreItems.length > 0) {
-        updated = await submitKpiCheckpointScores(appraisal.id, { checkpointNumber: checkpoint, items: scoreItems });
+      for (const cp of CHECKPOINTS) {
+        const saved = buildScores(appraisal.items, cp);
+        const items = Object.entries(scoresByCheckpoint[cp])
+          .filter(([id, entry]) => entry.score !== saved[id].score || entry.comment !== saved[id].comment)
+          .map(([itemId, entry]) => ({ itemId, score: entry.score, comment: entry.comment || undefined }));
+        if (items.length > 0) updated = await submitKpiCheckpointScores(appraisal.id, { checkpointNumber: cp, items });
       }
 
-      const flagItems = Object.entries(flags).map(([itemId, entry]) => ({
-        itemId,
-        inPlace: entry.inPlace,
-        ability: entry.ability,
-      }));
-      updated = await setKpiItemFlags(appraisal.id, { items: flagItems });
+      const savedFlags = buildFlags(appraisal.items);
+      const flagItems = Object.entries(flags)
+        .filter(([id, entry]) => entry.inPlace !== savedFlags[id].inPlace || entry.ability !== savedFlags[id].ability)
+        .map(([itemId, entry]) => ({ itemId, ...entry }));
+      if (flagItems.length > 0) updated = await setKpiItemFlags(appraisal.id, { items: flagItems });
 
+      showSuccess(`The scores of ${appraisal.employeeName} were saved.`);
       onSaved(updated);
     } catch (err) {
       setError(extractErrorMessage(err));
@@ -127,11 +142,14 @@ export function KpiScoreEntryPanel({ appraisal, onSaved, onCancel }: KpiScoreEnt
 
   const steps: WizardStep[] = categories.map((category) => ({
     title: category.name,
-    content: <div className="flex flex-col gap-3">{renderItems(category.items, scores, setScores, flags, setFlags)}</div>,
+    content: <div className="flex flex-col gap-3">{renderItems(category.items, scores, changeScore, flags, setFlags)}</div>,
   }));
 
   return (
-    <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl backdrop-blur-md font-['Inter']">
+    <div
+      ref={panelRef}
+      className="scroll-my-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl backdrop-blur-md font-['Inter']"
+    >
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-sm font-semibold text-slate-900">
@@ -139,13 +157,14 @@ export function KpiScoreEntryPanel({ appraisal, onSaved, onCancel }: KpiScoreEnt
           </h3>
           <p className="text-xs text-slate-500">{appraisal.designation}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="flex overflow-hidden rounded-lg border border-slate-200">
-            {[1, 2, 3, 4].map((cp) => (
+            {CHECKPOINTS.map((cp) => (
               <button
                 key={cp}
                 type="button"
-                onClick={() => handleCheckpointChange(cp)}
+                aria-pressed={cp === checkpoint}
+                onClick={() => setCheckpoint(cp)}
                 className={`px-3 py-1.5 text-xs font-medium transition-colors ${
                   cp === checkpoint ? "bg-gold-600 text-white" : "bg-transparent text-slate-600 hover:bg-slate-50"
                 }`}
@@ -157,6 +176,12 @@ export function KpiScoreEntryPanel({ appraisal, onSaved, onCancel }: KpiScoreEnt
           {date && <span className="text-xs text-slate-500">({formatDate(date)})</span>}
         </div>
       </div>
+
+      {appraisal.status === KpiAppraisalStatus.PendingBlastingEngineerSignOff && (
+        <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+          The Blasting Officer has already signed this. If you change anything, they will have to sign it again.
+        </p>
+      )}
 
       <StepForm
         theme="dark"
@@ -178,7 +203,7 @@ export function KpiScoreEntryPanel({ appraisal, onSaved, onCancel }: KpiScoreEnt
 function renderItems(
   items: KpiAppraisalItemDto[],
   scores: Record<string, ScoreEntry>,
-  setScores: React.Dispatch<React.SetStateAction<Record<string, ScoreEntry>>>,
+  changeScore: (itemId: string, change: Partial<ScoreEntry>) => void,
   flags: Record<string, FlagEntry>,
   setFlags: React.Dispatch<React.SetStateAction<Record<string, FlagEntry>>>,
 ) {
@@ -212,9 +237,8 @@ function renderItems(
               <button
                 key={value}
                 type="button"
-                onClick={() =>
-                  setScores((prev) => ({ ...prev, [item.id]: { ...scoreEntry, score: scoreEntry.score === value ? null : value } }))
-                }
+                aria-pressed={scoreEntry.score === value}
+                onClick={() => changeScore(item.id, { score: scoreEntry.score === value ? null : value })}
                 className={`flex h-6 w-6 items-center justify-center rounded-full border text-[11px] font-semibold transition-colors ${
                   scoreEntry.score === value ? scoreChipColor[value] : "border-slate-300 bg-slate-50 text-slate-500 hover:border-gold-500/40"
                 }`}
@@ -227,7 +251,7 @@ function renderItems(
             type="text"
             placeholder="Comment (optional)"
             value={scoreEntry.comment}
-            onChange={(e) => setScores((prev) => ({ ...prev, [item.id]: { ...scoreEntry, comment: e.target.value } }))}
+            onChange={(e) => changeScore(item.id, { comment: e.target.value })}
             className="min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs text-slate-900 placeholder:text-slate-400 focus:border-gold-500 focus:outline-none"
           />
           <button

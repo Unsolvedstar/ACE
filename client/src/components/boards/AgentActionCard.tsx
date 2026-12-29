@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Check, X } from "lucide-react";
+import { formatDateTime } from "../../lib/format";
 import {
   AgentActionStatus,
   AgentActionStatusColors,
@@ -41,7 +42,7 @@ export function AgentActionCard({ action, canDecide, onApprove, onReject, isBusy
       {action.decidedByEmployeeName && (
         <p className="text-[11px] text-slate-400">
           Decided by {action.decidedByEmployeeName}
-          {action.decidedAtUtc && ` on ${new Date(action.decidedAtUtc).toLocaleDateString()}`}
+          {action.decidedAtUtc && ` on ${formatDateTime(action.decidedAtUtc)}`}
         </p>
       )}
 
