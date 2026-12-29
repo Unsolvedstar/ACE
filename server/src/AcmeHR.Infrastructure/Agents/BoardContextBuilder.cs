@@ -8,6 +8,11 @@ namespace AcmeHR.Infrastructure.Agents;
 // board snapshot handed to IAiProvider, so the EF query lives in exactly one place.
 public class BoardContextBuilder(ApplicationDbContext dbContext)
 {
+    public Task<bool> CanSeeAsync(Guid boardId, Guid employeeId, CancellationToken cancellationToken) =>
+        dbContext.Boards.AnyAsync(
+            b => b.Id == boardId && (b.OwnerEmployeeId == employeeId || b.Members.Any(m => m.EmployeeId == employeeId)),
+            cancellationToken);
+
     public async Task<AiBoardContext> BuildAsync(Guid boardId, CancellationToken cancellationToken)
     {
         var board = await dbContext.Boards
@@ -15,7 +20,9 @@ public class BoardContextBuilder(ApplicationDbContext dbContext)
             .Include(b => b.Tasks).ThenInclude(t => t.AssigneeEmployee)
             .FirstAsync(b => b.Id == boardId, cancellationToken);
 
+        // Whoever has left the company has no open tasks, and would be the first to be suggested for a new one.
         var members = board.Members
+            .Where(m => m.Employee!.IsActive)
             .Select(m => new AiBoardMemberContext(m.EmployeeId, m.Employee!.FullName, m.Employee.JobTitle))
             .ToList();
 

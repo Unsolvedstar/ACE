@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
@@ -64,7 +65,9 @@ public class OllamaAiProvider(HttpClient httpClient, IOptions<AiProviderSettings
             var replyText = body?.Message?.Content?.Trim();
             if (string.IsNullOrEmpty(replyText))
             {
-                replyText = "(The model returned an empty reply.)";
+                replyText = toolCalls.Count > 0
+                    ? "On it — I've proposed that action."
+                    : "I couldn't come up with an answer. Could you say it in other words?";
             }
             else if (LooksLikeStrayToolCallJson(replyText))
             {
@@ -80,7 +83,8 @@ public class OllamaAiProvider(HttpClient httpClient, IOptions<AiProviderSettings
         {
             return new AiChatResponse(
                 $"I couldn't reach the local model at {httpClient.BaseAddress} — make sure Ollama is running (`ollama serve`) and the model is pulled.",
-                []);
+                [],
+                IsError: true);
         }
     }
 
@@ -99,7 +103,7 @@ public class OllamaAiProvider(HttpClient httpClient, IOptions<AiProviderSettings
             response.EnsureSuccessStatusCode();
             var body = await response.Content.ReadFromJsonAsync<OllamaChatResponse>(JsonOptions, cancellationToken);
             var text = body?.Message?.Content?.Trim();
-            return string.IsNullOrEmpty(text) ? "(The model returned an empty summary.)" : text;
+            return string.IsNullOrEmpty(text) ? "The model didn't come up with a summary. Please try again." : text;
         }
         catch (Exception)
         {
@@ -141,8 +145,7 @@ public class OllamaAiProvider(HttpClient httpClient, IOptions<AiProviderSettings
                 return new AiTaskSuggestion(null, null, null, null, null, null);
             }
 
-            var parsed = JsonSerializer.Deserialize<AiTaskSuggestion>(
-                json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            var parsed = JsonSerializer.Deserialize<AiTaskSuggestion>(json, ModelJson.Options);
             return parsed ?? new AiTaskSuggestion(null, null, null, null, null, null);
         }
         catch (Exception)
@@ -207,6 +210,8 @@ public class OllamaAiProvider(HttpClient httpClient, IOptions<AiProviderSettings
     {
         var sb = new StringBuilder();
         sb.AppendLine("You are an AI assistant embedded in an HR & safety management system, helping with one project board.");
+        // A model has no idea what day it is, so it could only guess what "tomorrow" is, or what's overdue.
+        sb.AppendLine($"Today is {DateTime.UtcNow.ToString("dddd yyyy-MM-dd", CultureInfo.InvariantCulture)}.");
         sb.AppendLine($"Board: \"{board.BoardName}\" (id: {board.BoardId})");
         sb.AppendLine();
         sb.AppendLine("Members:");
