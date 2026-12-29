@@ -7,8 +7,10 @@ namespace AcmeHR.Application.Common;
 /// </summary>
 public static class ValidationPatterns
 {
-    /// <summary>Letters, spaces, hyphens, and apostrophes — for person names (e.g. "Mary-Anne O'Neil").</summary>
-    public const string PersonName = @"^[A-Za-z\s'-]+$";
+    /// <summary>
+    /// Letters of any language, spaces, hyphens, and apostrophes — for person names (e.g. "Zoë-Anne O'Neil").
+    /// </summary>
+    public const string PersonName = @"^[\p{L}\p{M}\s'’-]+$";
 
     /// <summary>Letters, digits, and hyphens — employee numbers are alphanumeric IDs (e.g. "LM-1024"), not pure numbers.</summary>
     public const string EmployeeNumber = @"^[A-Za-z0-9-]+$";

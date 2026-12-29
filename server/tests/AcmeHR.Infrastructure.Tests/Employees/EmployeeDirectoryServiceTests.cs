@@ -264,4 +264,64 @@ public class EmployeeDirectoryServiceTests
         Assert.False(result.Succeeded);
         Assert.Equal("Executives may only approve an employee's pending requested role.", result.Error);
     }
+
+    [Fact]
+    public async Task SetManager_NumberInAnotherCase_FindsTheSamePerson()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager, "LM-1");
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = new EmployeeDirectoryService(dbContext, MockUserManagerFactory.Create().Object);
+
+        var result = await service.SetManagerAsync(employee.Id, new SetEmployeeManagerRequest("lm-1"));
+
+        Assert.Equal(manager.Id, result.Value!.ManagerId);
+    }
+
+    // Their requests would wait for someone who can't sign in any more.
+    [Fact]
+    public async Task SetManager_SomeoneWhoLeft_IsRefused()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager, "LM-1");
+        manager.IsActive = false;
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = new EmployeeDirectoryService(dbContext, MockUserManagerFactory.Create().Object);
+
+        var result = await service.SetManagerAsync(employee.Id, new SetEmployeeManagerRequest("LM-1"));
+
+        Assert.Equal("The account of Test LineManager has been deactivated.", result.Error);
+        Assert.Null(employee.ManagerId);
+    }
+
+    [Fact]
+    public async Task GetDirectReports_LeavesOutWhoeverLeft()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var manager = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var here = dbContext.AddEmployee(EmployeeRole.Employee);
+        var gone = dbContext.AddEmployee(EmployeeRole.Employee);
+        here.ManagerId = gone.ManagerId = manager.Id;
+        gone.IsActive = false;
+        dbContext.SaveChanges();
+        var service = new EmployeeDirectoryService(dbContext, MockUserManagerFactory.Create().Object);
+
+        Assert.Equal(here.Id, Assert.Single(await service.GetDirectReportsAsync(manager.Id)).Id);
+    }
+
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(-5, 1)]
+    [InlineData(int.MaxValue, 0)]
+    public async Task GetPaged_PageThatDoesNotExist_IsNoError(int page, int expectedItems)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = new EmployeeDirectoryService(dbContext, MockUserManagerFactory.Create().Object);
+
+        var result = await service.GetPagedAsync(new EmployeeDirectoryQuery(null, null, null, page, 1000));
+
+        Assert.Equal(expectedItems, result.Items.Count);
+        Assert.Equal(1, result.TotalCount);
+    }
 }

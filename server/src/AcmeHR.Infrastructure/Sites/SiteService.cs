@@ -8,15 +8,12 @@ namespace AcmeHR.Infrastructure.Sites;
 
 public class SiteService(ApplicationDbContext dbContext) : ISiteService
 {
-    public async Task<IReadOnlyList<SiteDto>> GetActiveAsync(CancellationToken cancellationToken = default)
-    {
-        var sites = await dbContext.Sites
+    public async Task<IReadOnlyList<SiteOptionDto>> GetActiveAsync(CancellationToken cancellationToken = default) =>
+        await dbContext.Sites
             .Where(s => s.IsActive)
-            .Select(s => new { s.Id, s.Name, s.Location, s.IsActive, EmployeeCount = s.Employees.Count })
+            .OrderBy(s => s.Name)
+            .Select(s => new SiteOptionDto(s.Id, s.Name, s.Location))
             .ToListAsync(cancellationToken);
-
-        return sites.Select(s => new SiteDto(s.Id, s.Name, s.Location, s.IsActive, s.EmployeeCount)).ToList();
-    }
 
     public async Task<IReadOnlyList<SiteDto>> GetAllAsync(CancellationToken cancellationToken = default)
     {

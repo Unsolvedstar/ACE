@@ -69,15 +69,19 @@ public static class DependencyInjection
             {
                 options.Password.RequiredLength = 8;
                 options.User.RequireUniqueEmail = true;
+                // A user name is an email address here, and those can have more characters, as in o'neil@example.com.
+                options.User.AllowedUserNameCharacters += "!#$%&'*/=?^`{|}~";
                 options.Lockout.MaxFailedAccessAttempts = 5;
                 options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
                 options.Lockout.AllowedForNewUsers = true;
             })
             .AddRoles<IdentityRole<Guid>>()
             .AddEntityFrameworkStores<ApplicationDbContext>()
+            .AddErrorDescriber<AccountErrorDescriber>()
             .AddDefaultTokenProviders();
 
         services.Configure<JwtSettings>(configuration.GetSection(JwtSettings.SectionName));
+        services.Configure<EmailSettings>(configuration.GetSection(EmailSettings.SectionName));
         services.Configure<Attachments.FileStorageSettings>(configuration.GetSection(Attachments.FileStorageSettings.SectionName));
         services.Configure<Agents.AiProviderSettings>(configuration.GetSection(Agents.AiProviderSettings.SectionName));
 
@@ -116,7 +120,7 @@ public static class DependencyInjection
                         }
                         return Task.CompletedTask;
                     },
-                    OnTokenValidated = RejectDeactivatedEmployeeAsync
+                    OnTokenValidated = RejectOutdatedTokenAsync
                 };
             });
 
@@ -125,6 +129,7 @@ public static class DependencyInjection
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
         services.AddScoped<IAuthService, AuthService>();
         services.AddScoped<IAnnouncementService, Announcements.AnnouncementService>();
+        services.AddSingleton<IPasswordResetMailer, PasswordResetMailer>();
         services.AddScoped<IAccountService, Account.AccountService>();
         services.AddScoped<ICertificateService, Certificates.CertificateService>();
         services.AddScoped<IKpiService, Kpi.KpiService>();
@@ -214,17 +219,28 @@ public static class DependencyInjection
         return services;
     }
 
-    // An access token stays valid for up to an hour, so without this check someone HR has just
-    // deactivated could carry on using the app until theirs ran out.
-    private static async Task RejectDeactivatedEmployeeAsync(TokenValidatedContext context)
+    // An access token stays valid for up to an hour. Without this check, someone could carry on with theirs
+    // after HR deactivated them or gave them another role, and so could whoever knew their old password. The
+    // apps answer this by renewing the session, which only works if it hasn't ended.
+    private static async Task RejectOutdatedTokenAsync(TokenValidatedContext context)
     {
         var dbContext = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
+        var principal = context.Principal!;
 
-        var isActive = Guid.TryParse(context.Principal?.FindFirstValue("employeeId"), out var employeeId)
-            && await dbContext.Employees.AnyAsync(
-                e => e.Id == employeeId && e.IsActive, context.HttpContext.RequestAborted);
+        var account = Guid.TryParse(principal.FindFirstValue("employeeId"), out var employeeId)
+            ? await dbContext.Employees
+                .Where(e => e.Id == employeeId && e.IsActive)
+                .Select(e => new
+                {
+                    e.Role,
+                    SecurityStamp = dbContext.Users.Where(u => u.Id == e.UserId).Select(u => u.SecurityStamp).FirstOrDefault(),
+                })
+                .FirstOrDefaultAsync(context.HttpContext.RequestAborted)
+            : null;
 
-        if (!isActive)
+        if (account is null
+            || !principal.IsInRole(account.Role.ToString())
+            || principal.FindFirstValue(JwtTokenGenerator.StampClaim) != JwtTokenGenerator.HashStamp(account.SecurityStamp))
         {
             context.Fail("This employee account is not active.");
         }

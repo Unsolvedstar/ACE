@@ -99,6 +99,9 @@ public static class DatabaseSeeder
             return;
         }
 
+        // Should this be broken off halfway, there must not be an account left that nobody can sign in with.
+        await using var transaction = await dbContext.Database.BeginTransactionAsync();
+
         var user = new AppUser { UserName = email, Email = email };
         var createResult = await userManager.CreateAsync(user, password);
         if (!createResult.Succeeded)
@@ -129,5 +132,6 @@ public static class DatabaseSeeder
         dbContext.Employees.Add(employee);
         await dbContext.SaveChangesAsync();
         await userManager.UpdateAsync(user);
+        await transaction.CommitAsync();
     }
 }

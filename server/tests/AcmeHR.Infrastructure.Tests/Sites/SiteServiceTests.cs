@@ -84,4 +84,18 @@ public class SiteServiceTests
 
         Assert.False(result.Succeeded);
     }
+
+    // People look for their own site in this list when they register.
+    [Fact]
+    public async Task GetActive_IsInAlphabeticalOrder()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var service = new SiteService(dbContext);
+        foreach (var name in new[] { "Venetia", "Amandelbult", "Mogalakwena" })
+        {
+            await service.CreateAsync(new CreateSiteRequest(name, "Limpopo"));
+        }
+
+        Assert.Equal(["Amandelbult", "Mogalakwena", "Venetia"], (await service.GetActiveAsync()).Select(s => s.Name));
+    }
 }

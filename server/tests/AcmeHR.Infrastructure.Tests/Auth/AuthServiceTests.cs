@@ -1,12 +1,14 @@
 using AcmeHR.Application.Auth;
-using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Auth;
 using AcmeHR.Infrastructure.Identity;
+using AcmeHR.Infrastructure.Notifications;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Moq;
+using Npgsql;
 using Xunit;
 
 namespace AcmeHR.Infrastructure.Tests.Auth;
@@ -21,7 +23,11 @@ public class AuthServiceTests
         ExpiryMinutes = 60,
     }));
 
-    private static INotificationService CreateNotificationService() => Mock.Of<INotificationService>();
+    private static AuthService CreateService(
+        Mock<UserManager<AppUser>> userManager, ApplicationDbContext dbContext, IPasswordResetMailer? mailer = null) =>
+        new(
+            userManager.Object, dbContext, CreateTokenGenerator(), new NotificationService(dbContext),
+            mailer ?? Mock.Of<IPasswordResetMailer>());
 
     private static async Task<(AuthService Service, string RefreshToken)> SignInAsync(ApplicationDbContext dbContext)
     {
@@ -34,10 +40,26 @@ public class AuthServiceTests
         userManager.Setup(m => m.CheckPasswordAsync(user, It.IsAny<string>())).ReturnsAsync(true);
         userManager.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
         var login = await service.LoginAsync(new LoginRequest(user.Email, "correct-password"));
 
         return (service, login.Value!.RefreshToken);
+    }
+
+    // Such as after a double click. Neither finds the other one's account when it looks, so the database has to refuse.
+    [Fact]
+    public async Task Register_TwiceAtTheSameMoment_SaysWhatToDoNext()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var userManager = MockUserManagerFactory.Create();
+        userManager.Setup(m => m.CreateAsync(It.IsAny<AppUser>(), It.IsAny<string>())).ThrowsAsync(new DbUpdateException(
+            "An error occurred while saving the entity changes.",
+            new PostgresException("duplicate key value", "ERROR", "ERROR", PostgresErrorCodes.UniqueViolation)));
+
+        var result = await CreateService(userManager, dbContext).RegisterAsync(new RegisterRequest(
+            "miner@example.com", "Correct-Horse-1!", "Sam", "Miner", "M-1", "Driller", EmployeeRole.Employee, dbContext.AddSite("Mine").Id));
+
+        Assert.Equal(["This email address or employee number has just been registered. Try to sign in instead."], result.Errors);
     }
 
     [Fact]
@@ -51,7 +73,7 @@ public class AuthServiceTests
         userManager.Setup(m => m.FindByEmailAsync(user.Email)).ReturnsAsync(user);
         userManager.Setup(m => m.IsLockedOutAsync(user)).ReturnsAsync(true);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
 
         var result = await service.LoginAsync(new LoginRequest(user.Email, "whatever"));
 
@@ -73,7 +95,7 @@ public class AuthServiceTests
         userManager.Setup(m => m.CheckPasswordAsync(user, It.IsAny<string>())).ReturnsAsync(false);
         userManager.Setup(m => m.AccessFailedAsync(user)).ReturnsAsync(IdentityResult.Success);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
 
         var result = await service.LoginAsync(new LoginRequest(user.Email, "wrong-password"));
 
@@ -94,7 +116,7 @@ public class AuthServiceTests
         userManager.Setup(m => m.CheckPasswordAsync(user, It.IsAny<string>())).ReturnsAsync(true);
         userManager.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
 
         var result = await service.LoginAsync(new LoginRequest(user.Email, "correct-password"));
 
@@ -117,7 +139,7 @@ public class AuthServiceTests
         userManager.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
         userManager.Setup(m => m.AccessFailedAsync(user)).ReturnsAsync(IdentityResult.Success);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
 
         var result = await service.LoginAsync(new LoginRequest(user.Email, "correct-password"));
 
@@ -143,7 +165,7 @@ public class AuthServiceTests
         userManager.Setup(m => m.CheckPasswordAsync(user, It.IsAny<string>())).ReturnsAsync(true);
         userManager.Setup(m => m.ResetAccessFailedCountAsync(user)).ReturnsAsync(IdentityResult.Success);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
         var login = await service.LoginAsync(new LoginRequest(user.Email, "correct-password"));
         var refreshed = await service.RefreshAsync(new RefreshTokenRequest(login.Value!.RefreshToken));
         Assert.True(refreshed.Succeeded);
@@ -245,7 +267,7 @@ public class AuthServiceTests
         var userManager = MockUserManagerFactory.Create();
         userManager.Setup(m => m.FindByEmailAsync("nobody@example.com")).ReturnsAsync((AppUser?)null);
 
-        var service = new AuthService(userManager.Object, dbContext, CreateTokenGenerator(), CreateNotificationService());
+        var service = CreateService(userManager, dbContext);
 
         var result = await service.LoginAsync(new LoginRequest("nobody@example.com", "whatever"));
 

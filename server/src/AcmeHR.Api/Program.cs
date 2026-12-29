@@ -65,17 +65,17 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    // Partitioned per client IP so one caller exhausting the limit can't lock everyone
-    // else out of auth endpoints (AddFixedWindowLimiter alone would share a single global bucket).
-    options.AddPolicy("auth", httpContext => RateLimitPartition.GetFixedWindowLimiter(
-        partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        factory: _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 10,
-            Window = TimeSpan.FromMinutes(1),
-            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-            QueueLimit = 0,
-        }));
+    // A whole site often shares one address, and signs in at the start of a shift, so this can't be very low.
+    // Guessing the password of one account is stopped sooner than this, by its lockout.
+    options.AddPolicy("auth", httpContext => LimitPerMinute(httpContext, 60));
+    // This one sends emails.
+    options.AddPolicy("forgot-password", httpContext => LimitPerMinute(httpContext, 10));
+
+    // Per address, so that one caller who reaches the limit doesn't lock everyone else out.
+    static RateLimitPartition<string> LimitPerMinute(HttpContext httpContext, int requests) =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions { PermitLimit = requests, Window = TimeSpan.FromMinutes(1) });
 });
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
