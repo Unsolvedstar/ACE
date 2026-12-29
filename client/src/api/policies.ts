@@ -11,8 +11,12 @@ export async function getPolicies(): Promise<PolicyDto[]> {
   return data;
 }
 
+/** Sent after someone acknowledged a policy. It can be on the page and in the pop-up at the same time. */
+export const POLICY_ACKNOWLEDGED_EVENT = "policies:acknowledged";
+
 export async function acknowledgePolicy(id: string, request: AcknowledgePolicyRequest = {}): Promise<PolicyDto> {
   const { data } = await apiClient.post<PolicyDto>(`/policies/${id}/acknowledge`, request);
+  window.dispatchEvent(new Event(POLICY_ACKNOWLEDGED_EVENT));
   return data;
 }
 

@@ -1,20 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   apiClient,
+  readStoredSession,
   REFRESH_TOKEN_STORAGE_KEY,
+  SESSION_CHANGED_EVENT,
   SESSION_EXPIRED_EVENT,
   SESSION_STORAGE_KEY,
   TOKEN_STORAGE_KEY,
+  type Session,
 } from "../api/client";
 import { useToast } from "../components/ToastProvider";
 import type { AuthResponse } from "../types/auth";
-
-interface Session {
-  employeeId: string;
-  fullName: string;
-  role: AuthResponse["role"];
-  expiresAtUtc: string;
-}
 
 interface AuthContextValue {
   session: Session | null;
@@ -24,16 +20,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
-
-function readStoredSession(): Session | null {
-  const raw = localStorage.getItem(SESSION_STORAGE_KEY);
-  if (!raw) return null;
-  try {
-    return JSON.parse(raw) as Session;
-  } catch {
-    return null;
-  }
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(() => readStoredSession());
@@ -84,8 +70,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // The key is null if everything was cleared at once.
       if (event.key === SESSION_STORAGE_KEY || event.key === null) setSession(readStoredSession());
     }
+    const handleChange = () => setSession(readStoredSession());
     window.addEventListener("storage", handleStorage);
-    return () => window.removeEventListener("storage", handleStorage);
+    window.addEventListener(SESSION_CHANGED_EVENT, handleChange);
+    return () => {
+      window.removeEventListener("storage", handleStorage);
+      window.removeEventListener(SESSION_CHANGED_EVENT, handleChange);
+    };
   }, []);
 
   const value = useMemo<AuthContextValue>(

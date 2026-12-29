@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
 import { Dock } from "./Dock";
 import { Launcher } from "./Launcher";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { NotificationBell } from "../NotificationBell";
 import { MailDropdown } from "../MailDropdown";
 import { PolicyAcknowledgmentPopup } from "../PolicyAcknowledgmentPopup";
@@ -47,7 +48,9 @@ export function AppShell() {
       </header>
       {/* Bottom padding keeps content clear of the floating dock. */}
       <main className="flex-1 overflow-y-auto px-4 pb-28 pt-3 sm:px-8 sm:pt-4">
-        <Outlet />
+        <ErrorBoundary resetKey={location.pathname}>
+          <Outlet />
+        </ErrorBoundary>
       </main>
       <Dock onOpenLauncher={() => setLauncherOpen(true)} />
       <Launcher open={launcherOpen} onClose={() => setLauncherOpen(false)} />

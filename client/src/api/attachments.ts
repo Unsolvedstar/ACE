@@ -1,5 +1,5 @@
 import { AxiosError } from "axios";
-import { apiClient } from "./client";
+import { apiClient, extractErrorMessage } from "./client";
 import type { AttachmentDto, AttachmentEntityType } from "../types/attachment";
 
 // The server's limit of 10 MB is for the request as a whole, which is a little larger than the file. It breaks
@@ -26,6 +26,25 @@ export async function uploadAttachment(
     headers: { "Content-Type": "multipart/form-data" },
   });
   return data;
+}
+
+/** Uploads the file that goes with something that was just saved, if there is one.
+ *
+ * Whatever happens to the file, the rest has been saved, and sending the whole form again would save it twice. So
+ * this doesn't fail: it returns what to tell the person, or null if all is well. */
+export async function attachToSaved(
+  whatWasDone: string,
+  entityType: AttachmentEntityType,
+  entityId: string,
+  file: File | null,
+): Promise<string | null> {
+  if (!file) return null;
+  try {
+    await uploadAttachment(entityType, entityId, file);
+    return null;
+  } catch (err) {
+    return `${whatWasDone}, but there was a problem with its file. ${extractErrorMessage(err)} You can add the file below.`;
+  }
 }
 
 export async function getAttachmentsForEntity(

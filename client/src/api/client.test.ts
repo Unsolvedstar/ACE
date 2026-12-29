@@ -2,7 +2,10 @@ import axios, { AxiosError, type AxiosAdapter, type InternalAxiosRequestConfig }
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   apiClient,
+  extractErrorMessage,
+  readStoredSession,
   REFRESH_TOKEN_STORAGE_KEY,
+  SESSION_CHANGED_EVENT,
   SESSION_EXPIRED_EVENT,
   SESSION_STORAGE_KEY,
   TOKEN_STORAGE_KEY,
@@ -35,7 +38,7 @@ class FakeServer {
   validToken = "token-1";
   validRefreshToken = "refresh-1";
   sessionIsOver = false;
-  renewalTrouble: "connection drops" | 408 | 429 | 503 | null = null;
+  renewalTrouble: "connection drops" | "no answer" | 408 | 429 | 503 | null = null;
   renewalTimeLimit: number | undefined;
   refreshes = 0;
   attempts = 0;
@@ -50,6 +53,10 @@ class FakeServer {
       this.renewalTimeLimit = config.timeout;
       if (this.renewalTrouble === "connection drops") {
         throw new AxiosError("Network Error", AxiosError.ERR_NETWORK, config);
+      }
+      if (this.renewalTrouble === "no answer") {
+        const code = config.transitional?.clarifyTimeoutError ? AxiosError.ETIMEDOUT : AxiosError.ECONNABORTED;
+        throw new AxiosError("timeout of 15000ms exceeded", code, config);
       }
       if (this.renewalTrouble) {
         return reject(config, this.renewalTrouble);
@@ -146,6 +153,18 @@ describe("apiClient when the access token has expired", () => {
     expect(server.received).toHaveLength(1);
   });
 
+  // The server had already refused what was sent, so unlike in other cases, it can't have been saved.
+  it.each([
+    ["connection drops", "The server can't be reached. Please check your connection and try again."],
+    ["no answer", "The server is taking too long to answer. Please check your connection and try again."],
+  ] as const)("says what is wrong if the session can't be renewed: %s", async (trouble, message) => {
+    server.renewalTrouble = trouble;
+
+    const error = await apiClient.post("/incidents", {}).catch((reason: unknown) => reason);
+
+    expect(extractErrorMessage(error)).toBe(message);
+  });
+
   it.each([408, 429, 503] as const)("doesn't end the session when the server is too busy to renew it (%s)", async (status) => {
     server.renewalTrouble = status;
 
@@ -190,6 +209,7 @@ class SharedComputer {
     ["Lerato's token", "Lerato"],
   ]);
   received: string[] = [];
+  role: string = "Employee";
   refusesToRenew = false;
   // What happens on the computer while the answer to a request is on its way.
   meanwhile: Record<string, () => void> = {};
@@ -204,7 +224,13 @@ class SharedComputer {
       if (this.refusesToRenew) return reject(config);
       const name = JSON.parse(config.data).refreshToken.replace("'s refresh token", "");
       this.owners.set(`${name}'s new token`, name);
-      return accept(config, { accessToken: `${name}'s new token`, refreshToken: `${name}'s new refresh token` });
+      return accept(config, {
+        accessToken: `${name}'s new token`,
+        refreshToken: `${name}'s new refresh token`,
+        fullName: name,
+        role: this.role,
+        expiresAtUtc: "2027-01-04T10:00:00Z",
+      });
     }
     if (url === "/auth/login") return accept(config, {});
     if (!owner) return reject(config);
@@ -216,7 +242,8 @@ class SharedComputer {
 function signIn(name: string, accessToken = `${name}'s token`) {
   localStorage.setItem(TOKEN_STORAGE_KEY, accessToken);
   localStorage.setItem(REFRESH_TOKEN_STORAGE_KEY, `${name}'s refresh token`);
-  localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ fullName: name }));
+  const session = { employeeId: `${name}'s id`, fullName: name, role: "Employee", expiresAtUtc: "2027-01-04T09:00:00Z" };
+  localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
 }
 
 describe("apiClient when an answer arrives after the person who asked has signed out", () => {
@@ -309,5 +336,116 @@ describe("apiClient when an answer arrives after the person who asked has signed
     await apiClient.post("/incidents", {});
 
     expect(computer.received).toEqual(["/incidents from Thabo"]);
+  });
+
+  it("knows the role that they have been given since they signed in", async () => {
+    const onChange = vi.fn();
+    window.addEventListener(SESSION_CHANGED_EVENT, onChange, { once: true });
+    signIn("Thabo", "expired");
+    computer.role = "LineManager";
+
+    await apiClient.get("/leave/mine");
+
+    expect(readStoredSession()).toMatchObject({ fullName: "Thabo", role: "LineManager" });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    // Still the same sign-in, so what they were doing goes on.
+    expect(computer.received).toEqual(["/leave/mine from Thabo"]);
+  });
+});
+
+describe("how long apiClient waits for an answer", () => {
+  let limits: (number | undefined)[];
+
+  beforeEach(() => {
+    limits = [];
+    answerWith(async (config) => {
+      limits.push(config.timeout);
+      return accept(config, {});
+    });
+  });
+
+  it("gives loading half a minute, saving a minute, and files five", async () => {
+    await apiClient.get("/leave/mine");
+    await apiClient.post("/leave", { reason: "Family" });
+    await apiClient.delete("/workflows/1");
+    await apiClient.post("/attachments/1/2", new FormData());
+    await apiClient.get("/attachments/1/download", { responseType: "blob" });
+
+    expect(limits).toEqual([30_000, 60_000, 60_000, 300_000, 300_000]);
+  });
+
+  it("leaves a request its own limit", async () => {
+    await apiClient.get("/notifications/unread-count", { timeout: 15_000 });
+
+    expect(limits).toEqual([15_000]);
+  });
+});
+
+describe("extractErrorMessage", () => {
+  // Makes a real request, so that the message goes through everything that a page's own requests do.
+  async function messageFor(send: () => Promise<unknown>, adapter: AxiosAdapter): Promise<string> {
+    answerWith(adapter);
+    return extractErrorMessage(await send().catch((error: unknown) => error));
+  }
+
+  function answer(status: number, data: unknown): AxiosAdapter {
+    return async (config) => {
+      const response = { data, status, statusText: "", headers: {}, config };
+      throw new AxiosError(`Request failed with status code ${status}`, undefined, config, null, response);
+    };
+  }
+
+  function noAnswer(code: string): AxiosAdapter {
+    return async (config) => {
+      throw new AxiosError("timeout of 30000ms exceeded", code, config);
+    };
+  }
+
+  const load = () => apiClient.get("/leave/mine");
+  const save = () => apiClient.post("/leave", {});
+
+  it("passes on what the server says", async () => {
+    expect(await messageFor(save, answer(400, { error: "End date is before the start date." }))).toBe(
+      "End date is before the start date.",
+    );
+    expect(await messageFor(save, answer(400, { errors: { Reason: ["A reason is required."] } }))).toBe(
+      "A reason is required.",
+    );
+  });
+
+  it("also passes that on when it asked for a file", async () => {
+    const reason = new Blob([JSON.stringify({ error: "This leave request isn't approved yet." })], {
+      type: "application/json",
+    });
+
+    const download = () => apiClient.get("/leave/1/signed-document", { responseType: "blob" });
+
+    expect(await messageFor(download, answer(400, reason))).toBe("This leave request isn't approved yet.");
+  });
+
+  it("says in plain words that there was no answer", async () => {
+    expect(await messageFor(load, noAnswer(AxiosError.ETIMEDOUT))).toBe(
+      "The server is taking too long to answer. Please check your connection and try again.",
+    );
+    expect(await messageFor(load, noAnswer(AxiosError.ERR_NETWORK))).toBe(
+      "The server can't be reached. Please check your connection and try again.",
+    );
+  });
+
+  it("warns that something may have been saved without an answer, but not when signing in", async () => {
+    expect(await messageFor(save, noAnswer(AxiosError.ETIMEDOUT))).toContain("may have been saved");
+    expect(await messageFor(save, noAnswer(AxiosError.ERR_NETWORK))).toContain("may have been saved");
+    expect(await messageFor(() => apiClient.post("/auth/login", {}), noAnswer(AxiosError.ERR_NETWORK))).toBe(
+      "The server can't be reached. Please check your connection and try again.",
+    );
+  });
+
+  it.each([
+    [403, "You don't have permission to do that."],
+    [429, "That was too many attempts. Please wait a minute and try again."],
+    [500, "Something went wrong on the server. Please try again in a minute."],
+    [418, "Something went wrong. Please try again."],
+  ])("explains a bare status %s", async (status, message) => {
+    expect(await messageFor(load, answer(status, ""))).toBe(message);
   });
 });

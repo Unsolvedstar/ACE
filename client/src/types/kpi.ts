@@ -127,7 +127,8 @@ export interface CreateKpiAppraisalRequest {
 
 export interface KpiItemScoreEntry {
   itemId: string;
-  score: number;
+  /** Null takes a score back that was given by mistake. */
+  score: number | null;
   comment?: string;
 }
 

@@ -1,9 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Mail } from "lucide-react";
 import { getMyNotifications } from "../api/notifications";
 import { formatDateTime } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import type { NotificationDto } from "../types/notification";
+import { EmptyNote, LoadStatus } from "./LoadStatus";
 
 export function MailDropdown() {
   const navigate = useNavigate();
@@ -21,17 +23,8 @@ export function MailDropdown() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  async function toggleOpen() {
-    const next = !isOpen;
-    setIsOpen(next);
-    if (next) {
-      try {
-        setNotifications(await getMyNotifications());
-      } catch {
-        // Leave the previous list in place on failure.
-      }
-    }
-  }
+  const load = useCallback(async () => setNotifications(await getMyNotifications()), []);
+  const list = useLoad(load, isOpen);
 
   function handleClick(notification: NotificationDto) {
     setIsOpen(false);
@@ -44,7 +37,7 @@ export function MailDropdown() {
     <div ref={containerRef} className="relative">
       <button
         type="button"
-        onClick={toggleOpen}
+        onClick={() => setIsOpen(!isOpen)}
         className="flex h-10 w-10 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-700"
         aria-label="Messages"
       >
@@ -56,9 +49,9 @@ export function MailDropdown() {
           <div className="border-b border-slate-100 px-4 py-2">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Messages</p>
           </div>
-          <div className="max-h-96 overflow-y-auto">
+          <LoadStatus state={list} className="max-h-96 overflow-y-auto">
             {notifications.length === 0 ? (
-              <p className="px-4 py-8 text-center text-sm text-slate-500">No messages yet.</p>
+              <EmptyNote className="px-4 py-8 text-center text-sm text-slate-500">No messages yet.</EmptyNote>
             ) : (
               <ul className="divide-y divide-slate-100">
                 {notifications.map((notification) => (
@@ -77,7 +70,7 @@ export function MailDropdown() {
                 ))}
               </ul>
             )}
-          </div>
+          </LoadStatus>
         </div>
       )}
     </div>

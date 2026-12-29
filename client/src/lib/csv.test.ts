@@ -41,7 +41,7 @@ describe("downloadCsv", () => {
   it("joins headers and rows with commas and CRLF", () => {
     downloadCsv("test.csv", ["Name", "Age"], [["Ada", 30]]);
 
-    expect(capturedBlobParts[0]).toBe("Name,Age\r\nAda,30");
+    expect(capturedBlobParts[0]).toBe("\uFEFFName,Age\r\nAda,30");
   });
 
   it("quotes values containing commas, quotes, or newlines", () => {
@@ -50,10 +50,16 @@ describe("downloadCsv", () => {
     expect(capturedBlobParts[0]).toContain('"Has ""quotes"", a comma, and\na newline"');
   });
 
+  it("doesn't let a text run as a formula, and leaves numbers alone", () => {
+    downloadCsv("test.csv", ["Name", "Change"], [["=HYPERLINK(1)", -5], ["@sum", "Ada-Mae"]]);
+
+    expect(capturedBlobParts[0]).toBe("\uFEFFName,Change\r\n'=HYPERLINK(1),-5\r\n'@sum,Ada-Mae");
+  });
+
   it("renders null and undefined as empty strings", () => {
     downloadCsv("test.csv", ["A", "B"], [[null, undefined]]);
 
-    expect(capturedBlobParts[0]).toBe("A,B\r\n,");
+    expect(capturedBlobParts[0]).toBe("\uFEFFA,B\r\n,");
   });
 
   it("triggers a download via an anchor click", () => {

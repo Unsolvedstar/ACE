@@ -1,3 +1,10 @@
+/** Today's date where the person is, as in "2026-12-29". toISOString() gives the date in Greenwich, which is still
+ * yesterday's for the first hours of the day. */
+export function today(): string {
+  const now = new Date();
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+}
+
 export function formatDate(isoDate: string): string {
   return new Date(`${isoDate}T00:00:00`).toLocaleDateString(undefined, { dateStyle: "medium" });
 }

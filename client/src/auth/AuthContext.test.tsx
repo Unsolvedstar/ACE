@@ -2,7 +2,7 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { apiClient, SESSION_STORAGE_KEY } from "../api/client";
+import { apiClient, SESSION_CHANGED_EVENT, SESSION_STORAGE_KEY } from "../api/client";
 import { ProtectedRoute } from "../components/ProtectedRoute";
 import { ToastProvider } from "../components/ToastProvider";
 import { AuthProvider, useAuth } from "./AuthContext";
@@ -51,6 +51,24 @@ it("stores something different for every sign-in, and nothing after signing out"
 
   expect(first).not.toBeNull();
   expect(localStorage.getItem(SESSION_STORAGE_KEY)).not.toBe(first);
+});
+
+it("follows a change to who is signed in, such as another role", () => {
+  storeSession("1", "Thabo Mokoena");
+  const { result } = renderHook(() => useAuth(), {
+    wrapper: ({ children }) => (
+      <ToastProvider>
+        <AuthProvider>{children}</AuthProvider>
+      </ToastProvider>
+    ),
+  });
+
+  act(() => {
+    storeSession("1", "Thabo Mokoena-Dube");
+    window.dispatchEvent(new Event(SESSION_CHANGED_EVENT));
+  });
+
+  expect(result.current.session?.fullName).toBe("Thabo Mokoena-Dube");
 });
 
 describe("a tab that is left open", () => {
