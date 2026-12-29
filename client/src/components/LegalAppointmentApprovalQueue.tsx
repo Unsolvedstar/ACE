@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { AttachmentsPanel } from "./AttachmentsPanel";
 import { OwnRequestNote } from "./OwnRequestNote";
 import { formatDate } from "../lib/format";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
+import { AttachmentEntityType } from "../types/attachment";
 import { LegalAppointmentTypeLabels, type LegalAppointmentDto } from "../types/legalAppointment";
 
 interface LegalAppointmentApprovalQueueProps {
@@ -78,6 +80,15 @@ export function LegalAppointmentApprovalQueue({
                   </div>
                 )}
               </div>
+
+              {canManage && (
+                <AttachmentsPanel
+                  entityType={AttachmentEntityType.LegalAppointment}
+                  entityId={item.id}
+                  canUpload={false}
+                  compact
+                />
+              )}
 
               <AcknowledgmentPanel entityType={AcknowledgmentEntityType.LegalAppointment} entityId={item.id} />
 

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LegalAppointmentRevokeQueue } from "./LegalAppointmentRevokeQueue";
 import { LegalAppointmentStatus, LegalAppointmentType, type LegalAppointmentDto } from "../types/legalAppointment";
 
+vi.mock("./AttachmentsPanel", () => ({ AttachmentsPanel: () => null }));
 vi.mock("./AcknowledgmentPanel", () => ({ AcknowledgmentPanel: () => null }));
 
 const appointment: LegalAppointmentDto = {

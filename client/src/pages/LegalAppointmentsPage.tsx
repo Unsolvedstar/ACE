@@ -282,7 +282,7 @@ export function LegalAppointmentsPage() {
                     <AttachmentsPanel
                       entityType={AttachmentEntityType.LegalAppointment}
                       entityId={appointment.id}
-                      canUpload={isSafetyOfficer}
+                      canUpload
                       compact
                     />
                   </td>

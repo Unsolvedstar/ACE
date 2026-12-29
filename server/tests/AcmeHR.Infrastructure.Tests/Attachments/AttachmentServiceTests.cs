@@ -112,6 +112,43 @@ public class AttachmentServiceTests
     }
 
     [Fact]
+    public async Task Upload_ToLegalAppointment_RequesterOrSafetyOfficerCanUpload_UnrelatedEmployeeCannot()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var requester = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var unrelated = dbContext.AddEmployee(EmployeeRole.Employee);
+        var appointment = new LegalAppointment
+        {
+            Id = Guid.NewGuid(), EmployeeId = requester.Id, AppointmentType = LegalAppointmentType.CompetentPerson,
+            AppointedBy = "J. Smith, Mine Manager", Description = "Excavation",
+            ValidFrom = DateOnly.FromDateTime(DateTime.UtcNow), ValidTo = DateOnly.FromDateTime(DateTime.UtcNow.AddYears(1)),
+        };
+        dbContext.LegalAppointments.Add(appointment);
+        dbContext.SaveChanges();
+        var service = CreateService(dbContext);
+
+        var requesterUpload = await service.UploadAsync(AttachmentEntityType.LegalAppointment, appointment.Id, requester.Id, ValidPdf());
+        Assert.True(requesterUpload.Succeeded);
+
+        var requesterView = await service.GetForEntityAsync(AttachmentEntityType.LegalAppointment, appointment.Id, requester.Id);
+        Assert.Equal("evidence.pdf", Assert.Single(requesterView.Value!).FileName);
+
+        // The safety officer decides on the request, so has to see the file.
+        var safetyView = await service.GetForEntityAsync(AttachmentEntityType.LegalAppointment, appointment.Id, safetyOfficer.Id);
+        Assert.Equal("evidence.pdf", Assert.Single(safetyView.Value!).FileName);
+
+        var safetyUpload = await service.UploadAsync(AttachmentEntityType.LegalAppointment, appointment.Id, safetyOfficer.Id, ValidPdf());
+        Assert.True(safetyUpload.Succeeded);
+
+        var unrelatedUpload = await service.UploadAsync(AttachmentEntityType.LegalAppointment, appointment.Id, unrelated.Id, ValidPdf());
+        Assert.False(unrelatedUpload.Succeeded);
+
+        var unrelatedView = await service.GetForEntityAsync(AttachmentEntityType.LegalAppointment, appointment.Id, unrelated.Id);
+        Assert.False(unrelatedView.Succeeded);
+    }
+
+    [Fact]
     public async Task Upload_DisallowedContentType_Fails()
     {
         using var dbContext = TestDbContextFactory.Create();

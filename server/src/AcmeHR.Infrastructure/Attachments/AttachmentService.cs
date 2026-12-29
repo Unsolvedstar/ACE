@@ -225,7 +225,7 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
                 if (appointment is null) return null;
                 var isAppointmentOwner = appointment.EmployeeId == requester.Id;
                 var isAppointmentManager = requester.Role == EmployeeRole.SafetyOfficer;
-                return (isAppointmentManager, isAppointmentOwner || isAppointmentManager);
+                return (isAppointmentOwner || isAppointmentManager, isAppointmentOwner || isAppointmentManager);
 
             case AttachmentEntityType.WorkShiftSchedule:
                 var scheduleDocumentExists = await dbContext.PostedScheduleDocuments.AnyAsync(d => d.Id == entityId, cancellationToken);
