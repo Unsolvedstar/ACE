@@ -139,7 +139,8 @@ export default function CreateIncidentScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    // "handled": otherwise the first tap on a button only closes the keyboard.
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={styles.label}>Title</Text>
       <TextInput
         style={styles.input}

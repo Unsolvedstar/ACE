@@ -3,7 +3,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { getBoard } from '../../../../src/api/boards';
 import { getBoardTasks } from '../../../../src/api/tasks';
-import { extractErrorMessage } from '../../../../src/api/client';
+import { LoadError } from '../../../../src/components/LoadError';
 import { useBoardLiveUpdates } from '../../../../src/realtime/useBoardLiveUpdates';
 import { BoardTaskStatus, BoardTaskStatusLabels, type BoardTask } from '../../../../src/types/boards';
 import { colors } from '../../../../src/theme/colors';
@@ -18,32 +18,25 @@ export default function BoardDetailScreen() {
   const board = useQuery({ queryKey: ['boards', boardId], queryFn: () => getBoard(boardId) });
   const tasks = useQuery({ queryKey: ['boards', boardId, 'tasks'], queryFn: () => getBoardTasks(boardId) });
 
-  if (board.isLoading || tasks.isLoading) {
+  if (!board.data || !tasks.data) {
     return (
       <View style={styles.center}>
-        <ActivityIndicator />
-      </View>
-    );
-  }
-
-  if (board.error || tasks.error) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.error}>{extractErrorMessage(board.error ?? tasks.error)}</Text>
+        {board.isLoading || tasks.isLoading ? <ActivityIndicator /> : <LoadError queries={[board, tasks]} />}
       </View>
     );
   }
 
   const grouped = STATUS_ORDER.map((status) => ({
     status,
-    items: (tasks.data ?? []).filter((task) => task.status === status),
+    items: tasks.data.filter((task) => task.status === status),
   }));
 
   return (
     <View style={styles.container}>
       <ScrollView contentContainerStyle={styles.content}>
-        <Text style={styles.title}>{board.data?.name}</Text>
-        {board.data?.description ? <Text style={styles.description}>{board.data.description}</Text> : null}
+        <LoadError queries={[board, tasks]} />
+        <Text style={styles.title}>{board.data.name}</Text>
+        {board.data.description ? <Text style={styles.description}>{board.data.description}</Text> : null}
 
         {grouped.map((group) => (
           <View key={group.status} style={styles.section}>
@@ -81,7 +74,6 @@ export default function BoardDetailScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   center: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  error: { color: colors.error },
   content: { padding: 16, paddingBottom: 100 },
   title: { fontSize: 22, fontWeight: '700' },
   description: { color: '#666', marginTop: 4 },

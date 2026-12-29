@@ -5,6 +5,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getBoard } from '../../../../src/api/boards';
 import { createBoardTask } from '../../../../src/api/tasks';
 import { extractErrorMessage } from '../../../../src/api/client';
+import { LoadError } from '../../../../src/components/LoadError';
+import { isDate } from '../../../../src/date';
 import { colors } from '../../../../src/theme/colors';
 
 export default function CreateTaskScreen() {
@@ -25,17 +27,27 @@ export default function CreateTaskScreen() {
         title,
         description: description || null,
         assigneeEmployeeId: assigneeId,
-        dueDate: dueDate || null,
+        dueDate: dueDate.trim() || null,
       }),
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['boards', boardId, 'tasks'] });
-      router.back();
-    },
+    onMutate: () => setError(null),
     onError: (err) => setError(extractErrorMessage(err)),
+    // After an error too, since only the answer may have been lost.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['boards', boardId, 'tasks'] }),
   });
 
+  function handleSubmit() {
+    if (dueDate.trim() && !isDate(dueDate.trim())) {
+      setError('Please enter the due date as year-month-day, such as 2026-08-20.');
+      return;
+    }
+    // Not with the callbacks above: this one isn't called if the screen has been left in the meantime. It would
+    // then close the one that they went to.
+    mutation.mutate(undefined, { onSuccess: () => router.back() });
+  }
+
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    // "handled": otherwise the first tap on a button only closes the keyboard.
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={styles.label}>Title</Text>
       <TextInput style={styles.input} value={title} onChangeText={setTitle} placeholder="e.g. Inspect conveyor belt" />
 
@@ -52,6 +64,7 @@ export default function CreateTaskScreen() {
       <TextInput style={styles.input} value={dueDate} onChangeText={setDueDate} placeholder="2026-08-20" />
 
       <Text style={styles.label}>Assignee</Text>
+      <LoadError queries={[board]} />
       {board.isLoading ? (
         <ActivityIndicator />
       ) : (
@@ -72,9 +85,9 @@ export default function CreateTaskScreen() {
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <Pressable
-        style={[styles.button, (!title || mutation.isPending) && styles.buttonDisabled]}
-        disabled={!title || mutation.isPending}
-        onPress={() => mutation.mutate()}
+        style={[styles.button, (!title.trim() || mutation.isPending) && styles.buttonDisabled]}
+        disabled={!title.trim() || mutation.isPending}
+        onPress={handleSubmit}
       >
         {mutation.isPending ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Create Task</Text>}
       </Pressable>

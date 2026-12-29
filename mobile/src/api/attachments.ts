@@ -23,10 +23,6 @@ export async function uploadTaskProof(
   return data;
 }
 
-// Enough for a large photo over a slow connection. The photos behind it wait for it, so there has to
-// be a limit (see submitIncidentReport).
-const PHOTO_TIMEOUT_MS = 5 * 60_000;
-
 export async function uploadIncidentPhoto(
   incidentId: string,
   file: { uri: string; name: string; type: string },
@@ -37,7 +33,7 @@ export async function uploadIncidentPhoto(
   const { data } = await apiClient.post<AttachmentDto>(
     `/attachments/${INCIDENT_REPORT_ATTACHMENT_ENTITY_TYPE}/${incidentId}`,
     formData,
-    { headers: { "Content-Type": "multipart/form-data" }, timeout: PHOTO_TIMEOUT_MS },
+    { headers: { "Content-Type": "multipart/form-data" } },
   );
   return data;
 }

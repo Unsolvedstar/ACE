@@ -6,15 +6,20 @@ import * as Sharing from 'expo-sharing';
 import { getMyBoards } from '../../../src/api/boards';
 import { getWeeklySummary, getWeeklySummaryPdf } from '../../../src/api/tasks';
 import { extractErrorMessage } from '../../../src/api/client';
+import { useAuth } from '../../../src/auth/AuthContext';
 import { useBoardLiveUpdates } from '../../../src/realtime/useBoardLiveUpdates';
+import { LoadError } from '../../../src/components/LoadError';
 import { WeeklyPerformanceChart } from '../../../src/components/WeeklyPerformanceChart';
 import { colors } from '../../../src/theme/colors';
 
 export default function TeamPerformanceScreen() {
+  const { session } = useAuth();
   const boards = useQuery({ queryKey: ['boards', 'mine'], queryFn: getMyBoards });
   const [selectedBoardId, setSelectedBoardId] = useState<string | null>(null);
 
-  const activeBoardId = selectedBoardId ?? boards.data?.[0]?.id ?? null;
+  // The server only tells the owner of a board how its members are doing.
+  const ownBoards = boards.data?.filter((board) => board.ownerEmployeeId === session?.employeeId);
+  const activeBoardId = selectedBoardId ?? ownBoards?.[0]?.id ?? null;
 
   useBoardLiveUpdates(activeBoardId);
 
@@ -36,15 +41,13 @@ export default function TeamPerformanceScreen() {
     onError: (err) => Alert.alert('Export failed', extractErrorMessage(err)),
   });
 
-  if (boards.isLoading) {
+  if (!ownBoards) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator />
-      </View>
+      <View style={styles.center}>{boards.isLoading ? <ActivityIndicator /> : <LoadError queries={[boards]} />}</View>
     );
   }
 
-  if (!boards.data || boards.data.length === 0) {
+  if (ownBoards.length === 0) {
     return (
       <View style={styles.center}>
         <Text style={styles.emptyText}>Create a board to see weekly team performance.</Text>
@@ -56,7 +59,7 @@ export default function TeamPerformanceScreen() {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.sectionTitle}>Board</Text>
       <View style={styles.boardRow}>
-        {boards.data.map((board) => (
+        {ownBoards.map((board) => (
           <Pressable
             key={board.id}
             style={[styles.boardChip, board.id === activeBoardId && styles.boardChipActive]}
@@ -83,15 +86,10 @@ export default function TeamPerformanceScreen() {
           )}
         </Pressable>
       </View>
-      {summary.isLoading ? (
-        <ActivityIndicator />
-      ) : summary.error ? (
-        <Text style={styles.error}>{extractErrorMessage(summary.error)}</Text>
-      ) : summary.data && summary.data.length > 0 ? (
-        <WeeklyPerformanceChart rows={summary.data} />
-      ) : (
-        <Text style={styles.emptyText}>No board members yet.</Text>
-      )}
+      <LoadError queries={[boards, summary]} />
+      {summary.isLoading ? <ActivityIndicator /> : null}
+      {summary.data?.length === 0 ? <Text style={styles.emptyText}>No board members yet.</Text> : null}
+      {summary.data ? <WeeklyPerformanceChart rows={summary.data} /> : null}
     </ScrollView>
   );
 }
@@ -111,5 +109,4 @@ const styles = StyleSheet.create({
   boardChipText: { color: colors.ink900, fontWeight: '600', fontSize: 13 },
   boardChipTextActive: { color: '#fff' },
   emptyText: { color: '#888', fontStyle: 'italic' },
-  error: { color: colors.error },
 });

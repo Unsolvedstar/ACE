@@ -24,6 +24,8 @@ const CHART_INK = {
   grid: '#e1e0d9',
 };
 
+const SECTIONS = 4;
+
 interface WeeklyPerformanceChartProps {
   rows: WeeklyTaskCompletion[];
 }
@@ -41,6 +43,10 @@ export function WeeklyPerformanceChart({ rows }: WeeklyPerformanceChartProps) {
       { value: row.tasksOverdue, color: STATUS_COLORS.overdue },
     ],
   }));
+
+  // Left to itself, the chart draws its lines at parts of a task, and writes the wrong number at some of them.
+  const longestBar = Math.max(...rows.map((row) => row.tasksCompleted + row.tasksInProgress + row.tasksOverdue));
+  const tasksPerSection = Math.max(1, Math.ceil(longestBar / SECTIONS));
 
   return (
     <View>
@@ -66,7 +72,9 @@ export function WeeklyPerformanceChart({ rows }: WeeklyPerformanceChartProps) {
         rulesType="solid"
         xAxisLabelTextStyle={styles.axisLabel}
         yAxisTextStyle={styles.axisLabel}
-        noOfSections={4}
+        noOfSections={SECTIONS}
+        stepValue={tasksPerSection}
+        showFractionalValues={false}
         disableScroll
         height={rows.length * 42}
       />

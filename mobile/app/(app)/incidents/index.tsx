@@ -2,7 +2,7 @@ import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Tex
 import { router } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { getMyIncidentReports } from '../../../src/api/incidents';
-import { extractErrorMessage } from '../../../src/api/client';
+import { LoadError } from '../../../src/components/LoadError';
 import { useIncidentSync } from '../../../src/offline/IncidentSyncContext';
 import type { QueuedIncidentReport } from '../../../src/offline/incidentQueue';
 import { IncidentSeverityLabels, IncidentStatusLabels, type IncidentReportDto } from '../../../src/types/incidents';
@@ -23,14 +23,11 @@ function count(number: number, noun: string): string | null {
 }
 
 export default function IncidentListScreen() {
-  const { data, isLoading, isRefetching, error, refetch } = useQuery({
-    queryKey: ['incidents', 'mine'],
-    queryFn: getMyIncidentReports,
-  });
+  const incidents = useQuery({ queryKey: ['incidents', 'mine'], queryFn: getMyIncidentReports });
   const { queue, othersQueue, isSyncing, flush } = useIncidentSync();
   const otherReporters = [...new Set(othersQueue.map((q) => q.reportedBy?.fullName))];
 
-  const reports = data ?? [];
+  const reports = incidents.data ?? [];
   const waitingPhotos = queue.filter((item) => item.incidentId);
   const rows: Row[] = [
     // A report that is only missing its photo is one of the server's, so it isn't listed twice.
@@ -68,24 +65,28 @@ export default function IncidentListScreen() {
         </Text>
       )}
 
-      {error ? <Text style={styles.error}>{extractErrorMessage(error)}</Text> : null}
+      <LoadError queries={[incidents]} />
 
       <FlatList
         data={rows}
         keyExtractor={(row) => (row.kind === 'synced' ? row.report.id : row.item.localId)}
         refreshControl={
           <RefreshControl
-            refreshing={isRefetching}
+            refreshing={incidents.isRefetching}
             onRefresh={() => {
-              void refetch();
+              void incidents.refetch();
               void flush();
             }}
           />
         }
         contentContainerStyle={rows.length ? undefined : styles.emptyList}
-        // Not a screen of its own: on a dead connection this can take forever, and reporting has to work.
+        // Not a screen of its own: on a dead connection this can take a while, and reporting has to work.
         ListEmptyComponent={
-          isLoading ? <ActivityIndicator /> : <Text style={styles.emptyText}>No incidents reported yet.</Text>
+          incidents.isLoading ? (
+            <ActivityIndicator />
+          ) : incidents.data ? (
+            <Text style={styles.emptyText}>No incidents reported yet.</Text>
+          ) : null
         }
         renderItem={({ item: row }) =>
           row.kind === 'pending' ? (
@@ -118,7 +119,6 @@ export default function IncidentListScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
-  error: { color: colors.error, padding: 12 },
   emptyList: { flexGrow: 1, alignItems: 'center', justifyContent: 'center' },
   emptyText: { color: '#888', fontSize: 15 },
   syncBanner: {
