@@ -100,15 +100,7 @@ export function WorkflowEditorPage() {
     }
   }, [workflowId, activeRunId]);
 
-  useWorkflowRunHub(
-    activeRunId ?? undefined,
-    useCallback(() => {
-      refreshActiveRun();
-    }, [refreshActiveRun]),
-    useCallback(() => {
-      refreshActiveRun();
-    }, [refreshActiveRun]),
-  );
+  useWorkflowRunHub(activeRunId ?? undefined, refreshActiveRun);
 
   // Fallback poll while a run is in flight: this workflow engine can finish a run in well under
   // a second, so the browser's SignalR connection frequently loses the race and joins the run's
