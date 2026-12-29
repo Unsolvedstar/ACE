@@ -30,9 +30,19 @@ internal static class AiAgentActionExecutor
             return Result<string>.Failure("AI Agent node is missing a board or instruction.");
         }
 
+        if (!await boardContextBuilder.CanSeeAsync(boardId.Value, workflowOwnerEmployeeId, cancellationToken))
+        {
+            return Result<string>.Failure("This board doesn't exist, or the owner of this workflow isn't a member of it.");
+        }
+
         var boardContext = await boardContextBuilder.BuildAsync(boardId.Value, cancellationToken);
         var response = await aiProvider.GetChatResponseAsync(
             new AiChatRequest(boardContext, History: [], instruction, ToolsEnabled: true), cancellationToken);
+
+        if (response.IsError)
+        {
+            return Result<string>.Failure(response.ReplyText);
+        }
 
         var actionSummaries = new List<string>();
         var anyFailed = false;

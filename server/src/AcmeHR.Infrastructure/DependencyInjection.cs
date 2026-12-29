@@ -84,6 +84,7 @@ public static class DependencyInjection
         services.Configure<EmailSettings>(configuration.GetSection(EmailSettings.SectionName));
         services.Configure<Attachments.FileStorageSettings>(configuration.GetSection(Attachments.FileStorageSettings.SectionName));
         services.Configure<Agents.AiProviderSettings>(configuration.GetSection(Agents.AiProviderSettings.SectionName));
+        services.Configure<Workflows.WorkflowSettings>(configuration.GetSection(Workflows.WorkflowSettings.SectionName));
 
         var jwtSettings = configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>() ?? new JwtSettings();
 
@@ -201,10 +202,9 @@ public static class DependencyInjection
             services.AddSingleton<IFileStorage, Attachments.LocalFileStorage>();
         }
 
-        services.AddHttpClient<IWebhookSender, Workflows.WebhookSender>((sp, client) =>
-        {
-            client.Timeout = TimeSpan.FromSeconds(15);
-        });
+        services.AddHttpClient<IWebhookSender, Workflows.WebhookSender>(client => client.Timeout = Workflows.WebhookSender.Timeout)
+            .ConfigurePrimaryHttpMessageHandler(sp => Workflows.WebhookSender.CreateHandler(
+                sp.GetRequiredService<IOptions<Workflows.WorkflowSettings>>().Value));
 
         // Protects the addresses and headers of webhooks (see WorkflowGraphSecretProtector) and the links to
         // reset a password. The keys are kept in the database: next to the app they would be gone after every

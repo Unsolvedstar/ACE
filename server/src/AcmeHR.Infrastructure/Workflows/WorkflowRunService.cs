@@ -23,6 +23,11 @@ public class WorkflowRunService(ApplicationDbContext dbContext, IWorkflowRunQueu
             return Result<WorkflowRunDto>.Failure("Only the workflow owner can run this workflow.");
         }
 
+        if (!workflow.IsEnabled)
+        {
+            return Result<WorkflowRunDto>.Failure("This workflow is disabled. Enable it to run it.");
+        }
+
         var run = new WorkflowRun
         {
             Id = Guid.NewGuid(),
@@ -34,8 +39,9 @@ public class WorkflowRunService(ApplicationDbContext dbContext, IWorkflowRunQueu
         dbContext.WorkflowRuns.Add(run);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        // Enqueue after the row is committed so the worker can always find it by id.
-        await queue.EnqueueAsync(run.Id, cancellationToken);
+        // Enqueue after the row is committed so the worker can always find it by id. From here on it can't be
+        // called off any more: the run would stay queued for ever.
+        await queue.EnqueueAsync(run.Id, CancellationToken.None);
 
         return Result<WorkflowRunDto>.Success(await LoadDtoAsync(run.Id, cancellationToken));
     }

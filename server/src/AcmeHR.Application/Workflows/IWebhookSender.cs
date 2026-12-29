@@ -2,7 +2,7 @@ using AcmeHR.Application.Common;
 
 namespace AcmeHR.Application.Workflows;
 
-public record WebhookCallResult(int StatusCode, string? ResponseBodySnippet);
+public record WebhookCallResult(int StatusCode);
 
 public interface IWebhookSender
 {

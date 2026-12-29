@@ -11,6 +11,9 @@ namespace AcmeHR.Infrastructure.Workflows;
 // returning the graph to its owner for editing, and for the executor at run time).
 public class WorkflowGraphSecretProtector
 {
+    // Everything that Data Protection has protected starts like this.
+    private const string ProtectedPrefix = "CfDJ8";
+
     private readonly IDataProtector _protector;
 
     public WorkflowGraphSecretProtector(IDataProtectionProvider dataProtectionProvider)
@@ -28,9 +31,10 @@ public class WorkflowGraphSecretProtector
         }
         catch (CryptographicException)
         {
-            // Not actually protected (e.g. a hand-authored fixture in tests/manual API calls) -
-            // return as-is rather than failing the whole graph load over one field.
-            return value;
+            // If the key it was protected with is gone, it can't be read any more. An empty field shows
+            // people that they have to enter it again. Anything else was never protected (e.g. a hand-authored
+            // fixture in tests/manual API calls) and is returned as it is.
+            return value.StartsWith(ProtectedPrefix, StringComparison.Ordinal) ? string.Empty : value;
         }
     });
 
