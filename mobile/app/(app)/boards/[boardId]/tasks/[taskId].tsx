@@ -6,6 +6,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { getBoardTask, changeTaskStatus } from '../../../../../src/api/tasks';
 import { getTaskAttachments, uploadTaskProof } from '../../../../../src/api/attachments';
 import { extractErrorMessage } from '../../../../../src/api/client';
+import { LoadError } from '../../../../../src/components/LoadError';
+import { toSendablePhoto } from '../../../../../src/offline/pickedPhoto';
 import { BoardTaskStatus, BoardTaskStatusLabels } from '../../../../../src/types/boards';
 import { colors } from '../../../../../src/theme/colors';
 
@@ -17,69 +19,64 @@ export default function TaskDetailScreen() {
   const [statusError, setStatusError] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
-  const task = useQuery({ queryKey: ['tasks', taskId], queryFn: () => getBoardTask(boardId, taskId) });
+  // The board's own screen is still open below this one, and follows what others do (see useBoardLiveUpdates). It
+  // then loads everything again that has a key starting like this.
+  const taskKey = ['boards', boardId, 'tasks', taskId];
+  const task = useQuery({ queryKey: taskKey, queryFn: () => getBoardTask(boardId, taskId) });
   const attachments = useQuery({ queryKey: ['attachments', taskId], queryFn: () => getTaskAttachments(taskId) });
 
   const statusMutation = useMutation({
     mutationFn: (status: BoardTaskStatus) => changeTaskStatus(boardId, taskId, status),
-    onSuccess: async () => {
-      setStatusError(null);
-      await queryClient.invalidateQueries({ queryKey: ['tasks', taskId] });
-      await queryClient.invalidateQueries({ queryKey: ['boards', boardId, 'tasks'] });
-    },
+    onMutate: () => setStatusError(null),
+    onSuccess: (updated) => queryClient.setQueryData(taskKey, updated),
     onError: (err) => setStatusError(extractErrorMessage(err)),
+    // After an error too, since only the answer may have been lost.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['boards', boardId, 'tasks'] }),
   });
 
   const uploadMutation = useMutation({
     mutationFn: uploadProof,
-    onSuccess: async () => {
-      setUploadError(null);
-      await queryClient.invalidateQueries({ queryKey: ['attachments', taskId] });
-    },
+    onMutate: () => setUploadError(null),
     onError: (err) => setUploadError(extractErrorMessage(err)),
+    // The same as for the status.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['attachments', taskId] }),
   });
 
   async function uploadProof() {
     const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
     if (!permission.granted) {
-      throw new Error('Photo library permission is required to attach proof of work.');
+      setUploadError('Photo library permission is required to attach proof of work.');
+      return;
     }
 
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ['images'],
       quality: 0.7,
+      // Otherwise an iPhone hands over its photos as HEIC, which the server doesn't accept.
+      preferredAssetRepresentationMode: ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
     });
 
     if (result.canceled || result.assets.length === 0) {
       return;
     }
 
-    const asset = result.assets[0];
-    return uploadTaskProof(taskId, {
-      uri: asset.uri,
-      name: asset.fileName ?? `proof-${Date.now()}.jpg`,
-      type: asset.mimeType ?? 'image/jpeg',
-    });
+    const photo = toSendablePhoto(result.assets[0], 'proof');
+    if (!photo) {
+      setUploadError('Only JPEG and PNG photos of up to 10 MB can be sent. Please choose another one.');
+      return;
+    }
+    return uploadTaskProof(taskId, photo);
   }
 
-  if (task.isLoading) {
+  if (!task.data) {
     return (
-      <View style={styles.center}>
-        <ActivityIndicator />
-      </View>
-    );
-  }
-
-  if (task.error || !task.data) {
-    return (
-      <View style={styles.center}>
-        <Text style={styles.error}>{extractErrorMessage(task.error)}</Text>
-      </View>
+      <View style={styles.center}>{task.isLoading ? <ActivityIndicator /> : <LoadError queries={[task]} />}</View>
     );
   }
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <LoadError queries={[task]} />
       <Text style={styles.title}>{task.data.title}</Text>
       {task.data.description ? <Text style={styles.description}>{task.data.description}</Text> : null}
       <Text style={styles.meta}>Assignee: {task.data.assigneeEmployeeName ?? 'Unassigned'}</Text>
@@ -116,10 +113,12 @@ export default function TaskDetailScreen() {
       </Pressable>
       {uploadError ? <Text style={styles.error}>{uploadError}</Text> : null}
 
-      {attachments.isLoading ? (
-        <ActivityIndicator style={{ marginTop: 12 }} />
-      ) : attachments.data && attachments.data.length > 0 ? (
-        attachments.data.map((attachment) => (
+      <LoadError queries={[attachments]} />
+      {attachments.isLoading ? <ActivityIndicator style={{ marginTop: 12 }} /> : null}
+      {attachments.data?.length === 0 ? (
+        <Text style={styles.emptyText}>No proof attached yet.</Text>
+      ) : (
+        attachments.data?.map((attachment) => (
           <View key={attachment.id} style={styles.attachmentRow}>
             <Text style={styles.attachmentName}>{attachment.fileName}</Text>
             <Text style={styles.attachmentMeta}>
@@ -127,8 +126,6 @@ export default function TaskDetailScreen() {
             </Text>
           </View>
         ))
-      ) : (
-        <Text style={styles.emptyText}>No proof attached yet.</Text>
       )}
     </ScrollView>
   );

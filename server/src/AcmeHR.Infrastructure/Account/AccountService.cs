@@ -1,6 +1,7 @@
 using AcmeHR.Application.Account;
 using AcmeHR.Application.Common;
 using AcmeHR.Domain.Entities;
+using AcmeHR.Infrastructure.Auth;
 using AcmeHR.Infrastructure.Identity;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
@@ -42,11 +43,18 @@ public class AccountService(UserManager<AppUser> userManager, ApplicationDbConte
             return Result<bool>.Failure("User not found.");
         }
 
-        var result = await userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
-        return result.Succeeded
-            ? Result<bool>.Success(true)
-            : Result<bool>.Failure(string.Join(" ", result.Errors.Select(e => e.Description)));
+        var result = await userManager.ChangePasswordAsync(user, request.CurrentPassword, request.NewPassword);
+        if (!result.Succeeded)
+        {
+            return Result<bool>.Failure(string.Join(" ", result.Errors.Select(e => e.Description)));
+        }
+
+        await dbContext.EndSessionsAsync(userId, exceptRefreshToken: request.RefreshToken, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return Result<bool>.Success(true);
     }
 
     public async Task<Result<SignatureDto>> GetSignatureAsync(Guid employeeId, CancellationToken cancellationToken = default)

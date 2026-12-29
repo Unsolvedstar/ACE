@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import type { Node } from "@xyflow/react";
+import type { BoardDto, EmployeeLiteDto } from "../../types/board";
 import { ConditionOperator, ConditionOperatorLabels, WorkflowNodeType } from "../../types/workflow";
 import { CodeScriptEditor } from "./CodeScriptEditor";
 
@@ -9,6 +10,8 @@ const inputClasses =
 
 interface NodeConfigPanelProps {
   node: Node | null;
+  boards: BoardDto[];
+  employees: EmployeeLiteDto[];
   onChange: (nodeId: string, data: Record<string, unknown>) => void;
   onClose: () => void;
 }
@@ -47,7 +50,34 @@ function ConfigField({ label, children }: { label: string; children: ReactNode }
   );
 }
 
-export function NodeConfigPanel({ node, onChange, onClose }: NodeConfigPanelProps) {
+interface PickFieldProps {
+  label: string;
+  value: string;
+  options: { id: string; name: string }[];
+  emptyLabel: string;
+  onChange: (id: string) => void;
+}
+
+/** Lets people choose by name what the workflow keeps by its id. */
+function PickField({ label, value, options, emptyLabel, onChange }: PickFieldProps) {
+  return (
+    <ConfigField label={label}>
+      <select className={inputClasses} value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{emptyLabel}</option>
+        {value && !options.some((option) => option.id === value) && (
+          <option value={value}>No longer available ({value})</option>
+        )}
+        {options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.name}
+          </option>
+        ))}
+      </select>
+    </ConfigField>
+  );
+}
+
+export function NodeConfigPanel({ node, boards, employees, onChange, onClose }: NodeConfigPanelProps) {
   if (!node) {
     return (
       <div className="flex w-72 shrink-0 flex-col items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 p-4 text-center text-xs text-slate-500">
@@ -59,6 +89,8 @@ export function NodeConfigPanel({ node, onChange, onClose }: NodeConfigPanelProp
   const data = node.data as Record<string, unknown>;
   const set = (key: string, value: unknown) => onChange(node.id, { ...data, [key]: value });
   const setMany = (updates: Record<string, unknown>) => onChange(node.id, { ...data, ...updates });
+  const people = employees.map((e) => ({ id: e.id, name: `${e.fullName} — ${e.jobTitle}` }));
+  const members = boards.find((board) => board.id === data.boardId)?.members ?? [];
 
   return (
     <div className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto rounded-xl border border-slate-200 bg-slate-100 p-4">
@@ -77,14 +109,13 @@ export function NodeConfigPanel({ node, onChange, onClose }: NodeConfigPanelProp
 
       {node.type === WorkflowNodeType.Notification && (
         <>
-          <ConfigField label="Recipient employee ID">
-            <input
-              className={inputClasses}
-              value={str(data.recipientEmployeeId)}
-              onChange={(e) => set("recipientEmployeeId", e.target.value)}
-              placeholder="employee GUID"
-            />
-          </ConfigField>
+          <PickField
+            label="Recipient"
+            value={str(data.recipientEmployeeId)}
+            options={people}
+            emptyLabel="Choose a person"
+            onChange={(id) => set("recipientEmployeeId", id)}
+          />
           <ConfigField label="Message">
             <textarea rows={3} className={inputClasses} value={str(data.message)} onChange={(e) => set("message", e.target.value)} />
           </ConfigField>
@@ -117,27 +148,27 @@ export function NodeConfigPanel({ node, onChange, onClose }: NodeConfigPanelProp
 
       {node.type === WorkflowNodeType.BoardTask && (
         <>
-          <ConfigField label="Board ID">
-            <input
-              className={inputClasses}
-              value={str(data.boardId)}
-              onChange={(e) => set("boardId", e.target.value)}
-              placeholder="board GUID"
-            />
-          </ConfigField>
+          <PickField
+            label="Board"
+            value={str(data.boardId)}
+            options={boards}
+            emptyLabel="Choose a board"
+            // Whoever the task is for has to be a member of the board.
+            onChange={(id) => setMany({ boardId: id, assigneeEmployeeId: "" })}
+          />
           <ConfigField label="Task title">
             <input className={inputClasses} value={str(data.title)} onChange={(e) => set("title", e.target.value)} />
           </ConfigField>
           <ConfigField label="Description (optional)">
             <textarea rows={2} className={inputClasses} value={str(data.description)} onChange={(e) => set("description", e.target.value)} />
           </ConfigField>
-          <ConfigField label="Assignee employee ID (optional)">
-            <input
-              className={inputClasses}
-              value={str(data.assigneeEmployeeId)}
-              onChange={(e) => set("assigneeEmployeeId", e.target.value)}
-            />
-          </ConfigField>
+          <PickField
+            label="Assign to (optional)"
+            value={str(data.assigneeEmployeeId)}
+            options={members.map((m) => ({ id: m.employeeId, name: m.employeeName }))}
+            emptyLabel="Unassigned"
+            onChange={(id) => set("assigneeEmployeeId", id)}
+          />
         </>
       )}
 
@@ -187,14 +218,13 @@ export function NodeConfigPanel({ node, onChange, onClose }: NodeConfigPanelProp
 
       {node.type === WorkflowNodeType.AiAgent && (
         <>
-          <ConfigField label="Board ID">
-            <input
-              className={inputClasses}
-              value={str(data.boardId)}
-              onChange={(e) => set("boardId", e.target.value)}
-              placeholder="board GUID"
-            />
-          </ConfigField>
+          <PickField
+            label="Board"
+            value={str(data.boardId)}
+            options={boards}
+            emptyLabel="Choose a board"
+            onChange={(id) => set("boardId", id)}
+          />
           <ConfigField label="Instruction">
             <textarea
               rows={4}

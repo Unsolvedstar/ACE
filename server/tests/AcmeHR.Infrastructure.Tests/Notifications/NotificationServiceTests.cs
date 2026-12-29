@@ -84,4 +84,22 @@ public class NotificationServiceTests
 
         Assert.Equal(0, await service.GetUnreadCountAsync(employee.Id));
     }
+
+    // A long title or name would otherwise make saving the notification fail, and with it whatever it is about.
+    [Fact]
+    public async Task Create_TextOrLinkThatDoesNotFit_IsShortenedOrLeftOut()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var service = new NotificationService(dbContext);
+
+        await service.CreateAsync(employee.Id, new string('a', 600), "/" + new string('b', 300));
+        await service.CreateForManyAsync([employee.Id], new string('a', 500), "/" + new string('b', 199));
+
+        var (tooLong, longest) = (dbContext.Notifications.First(), dbContext.Notifications.Skip(1).First());
+        Assert.Equal(new string('a', 499) + "…", tooLong.Message);
+        Assert.Null(tooLong.Link);
+        Assert.Equal(new string('a', 500), longest.Message);
+        Assert.Equal(200, longest.Link!.Length);
+    }
 }

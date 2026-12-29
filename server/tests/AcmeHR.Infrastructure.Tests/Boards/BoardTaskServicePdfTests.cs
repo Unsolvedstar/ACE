@@ -1,8 +1,6 @@
 using System.Text;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
-using AcmeHR.Infrastructure.Boards;
-using AcmeHR.Infrastructure.Notifications;
 using AcmeHR.Infrastructure.Persistence;
 using Xunit;
 
@@ -27,7 +25,7 @@ public class BoardTaskServicePdfTests
         var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
         var member = dbContext.AddEmployee(EmployeeRole.Employee);
         var board = CreateBoardWithMember(dbContext, owner, member);
-        var service = new BoardTaskService(dbContext, new NotificationService(dbContext));
+        var service = TestServices.BoardTasks(dbContext);
 
         var result = await service.GenerateWeeklySummaryPdfAsync(board.Id, owner.Id, null);
 
@@ -43,7 +41,7 @@ public class BoardTaskServicePdfTests
         var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
         var member = dbContext.AddEmployee(EmployeeRole.Employee);
         var board = CreateBoardWithMember(dbContext, owner, member);
-        var service = new BoardTaskService(dbContext, new NotificationService(dbContext));
+        var service = TestServices.BoardTasks(dbContext);
 
         var result = await service.GenerateWeeklySummaryPdfAsync(board.Id, member.Id, null);
 

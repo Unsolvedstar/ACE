@@ -60,9 +60,22 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
     public async Task<IReadOnlyList<LeaveRequestDto>> GetPendingLineManagerApprovalsAsync(
         Guid reviewerId, CancellationToken cancellationToken = default)
     {
-        var entities = await GetEntitiesByStatusAsync(LeaveRequestStatus.PendingLineManagerApproval, cancellationToken);
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null)
+        {
+            return [];
+        }
 
-        // Direct reports surface first; every other pending request still follows as a site-wide fallback.
+        // Their own request is listed too, so that they can see that it's waiting for someone else.
+        var lookedAfter = dbContext.EmployeesLookedAfterBy(reviewer);
+        var entities = await dbContext.LeaveRequests
+            .Include(r => r.Employee)
+            .Where(r => r.Status == LeaveRequestStatus.PendingLineManagerApproval
+                && (r.EmployeeId == reviewerId || lookedAfter.Contains(r.EmployeeId)))
+            .OrderBy(r => r.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+        // Direct reports surface first; the other requests from their site follow.
         return entities
             .Select(r => ToDto(r, r.Employee!.FullName, r.Employee.ManagerId == reviewerId))
             .OrderByDescending(dto => dto.IsDirectReport)
@@ -72,7 +85,12 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
     public async Task<IReadOnlyList<LeaveRequestDto>> GetPendingHRApprovalsAsync(
         CancellationToken cancellationToken = default)
     {
-        var entities = await GetEntitiesByStatusAsync(LeaveRequestStatus.PendingHRApproval, cancellationToken);
+        var entities = await dbContext.LeaveRequests
+            .Include(r => r.Employee)
+            .Where(r => r.Status == LeaveRequestStatus.PendingHRApproval)
+            .OrderBy(r => r.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
         return entities.Select(r => ToDto(r, r.Employee!.FullName)).ToList();
     }
 
@@ -93,15 +111,38 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
             return Result<LeaveRequestDto>.Failure("This request is no longer awaiting line manager approval.");
         }
 
-        var signatureResult = await ResolveReviewerSignatureAsync(reviewerId, review.SignaturePngBase64, cancellationToken);
-        if (!signatureResult.Succeeded)
+        if (entity.EmployeeId == reviewerId)
         {
-            return Result<LeaveRequestDto>.Failure(signatureResult.Error!);
+            return Result<LeaveRequestDto>.Failure("You cannot review your own leave request.");
+        }
+
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null)
+        {
+            return Result<LeaveRequestDto>.Failure("Employee profile not found.");
+        }
+
+        if (!await dbContext.LooksAfterAsync(reviewer, entity.EmployeeId, cancellationToken))
+        {
+            return Result<LeaveRequestDto>.Failure("Only a line manager of this employee's own site can review this request.");
+        }
+
+        // Only an approval ends up on the leave form, so only that has to be signed.
+        byte[]? signature = null;
+        if (review.Approve)
+        {
+            var signatureResult = ResolveReviewerSignature(reviewer, review.SignaturePngBase64);
+            if (!signatureResult.Succeeded)
+            {
+                return Result<LeaveRequestDto>.Failure(signatureResult.Error!);
+            }
+
+            signature = signatureResult.Value;
         }
 
         entity.LineManagerReviewerId = reviewerId;
         entity.LineManagerReviewedAtUtc = DateTime.UtcNow;
-        entity.LineManagerSignatureImageData = review.Approve ? signatureResult.Value : null;
+        entity.LineManagerSignatureImageData = signature;
         entity.Status = review.Approve ? LeaveRequestStatus.PendingHRApproval : LeaveRequestStatus.Rejected;
         entity.RejectionReason = review.Approve ? null : review.RejectionReason;
 
@@ -110,8 +151,8 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
         await notificationService.CreateAsync(
             entity.EmployeeId,
             review.Approve
-                ? $"Your {entity.LeaveType} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was approved by your Line Manager and is now awaiting HR approval."
-                : $"Your {entity.LeaveType} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was rejected by your Line Manager.",
+                ? $"Your {entity.LeaveType.ToWords()} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was approved by your Line Manager and is now awaiting HR approval."
+                : $"Your {entity.LeaveType.ToWords()} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was rejected by your Line Manager.",
             "/leave",
             cancellationToken);
 
@@ -135,15 +176,33 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
             return Result<LeaveRequestDto>.Failure("This request is no longer awaiting HR approval.");
         }
 
-        var signatureResult = await ResolveReviewerSignatureAsync(reviewerId, review.SignaturePngBase64, cancellationToken);
-        if (!signatureResult.Succeeded)
+        if (entity.EmployeeId == reviewerId)
         {
-            return Result<LeaveRequestDto>.Failure(signatureResult.Error!);
+            return Result<LeaveRequestDto>.Failure("You cannot review your own leave request.");
+        }
+
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null)
+        {
+            return Result<LeaveRequestDto>.Failure("Employee profile not found.");
+        }
+
+        // Only an approval ends up on the leave form, so only that has to be signed.
+        byte[]? signature = null;
+        if (review.Approve)
+        {
+            var signatureResult = ResolveReviewerSignature(reviewer, review.SignaturePngBase64);
+            if (!signatureResult.Succeeded)
+            {
+                return Result<LeaveRequestDto>.Failure(signatureResult.Error!);
+            }
+
+            signature = signatureResult.Value;
         }
 
         entity.HRReviewerId = reviewerId;
         entity.HRReviewedAtUtc = DateTime.UtcNow;
-        entity.HRSignatureImageData = review.Approve ? signatureResult.Value : null;
+        entity.HRSignatureImageData = signature;
         entity.Status = review.Approve ? LeaveRequestStatus.Approved : LeaveRequestStatus.Rejected;
         entity.RejectionReason = review.Approve ? null : review.RejectionReason;
 
@@ -152,8 +211,8 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
         await notificationService.CreateAsync(
             entity.EmployeeId,
             review.Approve
-                ? $"Your {entity.LeaveType} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was fully approved. You can download the signed leave form from the Leave page."
-                : $"Your {entity.LeaveType} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was rejected by HR.",
+                ? $"Your {entity.LeaveType.ToWords()} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was fully approved. You can download the signed leave form from the Leave page."
+                : $"Your {entity.LeaveType.ToWords()} leave request ({entity.StartDate:d MMM} - {entity.EndDate:d MMM}) was rejected by HR.",
             "/leave",
             cancellationToken);
 
@@ -184,7 +243,9 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
         }
 
         var isOwner = entity.EmployeeId == requesterId;
-        var isReviewer = requester.Role is EmployeeRole.LineManager or EmployeeRole.HR or EmployeeRole.Executive;
+        var isReviewer = requester.Role is EmployeeRole.HR or EmployeeRole.Executive
+            || entity.LineManagerReviewerId == requesterId
+            || await dbContext.LooksAfterAsync(requester, entity.EmployeeId, cancellationToken);
         if (!isOwner && !isReviewer)
         {
             return Result<byte[]>.Failure("You are not authorized to download this document.");
@@ -201,15 +262,8 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
         return Result<byte[]>.Success(pdfBytes);
     }
 
-    private async Task<Result<byte[]>> ResolveReviewerSignatureAsync(
-        Guid reviewerId, string? signaturePngBase64, CancellationToken cancellationToken)
+    private static Result<byte[]> ResolveReviewerSignature(Employee reviewer, string? signaturePngBase64)
     {
-        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
-        if (reviewer is null)
-        {
-            return Result<byte[]>.Failure("Employee profile not found.");
-        }
-
         if (reviewer.SignatureImageData is not null)
         {
             return Result<byte[]>.Success(reviewer.SignatureImageData);
@@ -217,7 +271,7 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
 
         if (string.IsNullOrWhiteSpace(signaturePngBase64))
         {
-            return Result<byte[]>.Failure("Please sign to approve or reject this request.");
+            return Result<byte[]>.Failure("Please sign to approve this request.");
         }
 
         byte[] signatureBytes;
@@ -234,16 +288,6 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
         reviewer.SignatureUpdatedAtUtc = DateTime.UtcNow;
 
         return Result<byte[]>.Success(signatureBytes);
-    }
-
-    private async Task<List<LeaveRequest>> GetEntitiesByStatusAsync(
-        LeaveRequestStatus status, CancellationToken cancellationToken)
-    {
-        return await dbContext.LeaveRequests
-            .Include(r => r.Employee)
-            .Where(r => r.Status == status)
-            .OrderBy(r => r.CreatedAtUtc)
-            .ToListAsync(cancellationToken);
     }
 
     private static byte[] BuildLeaveDocument(LeaveRequest entity, string? lineManagerName, string? hrName)
@@ -280,7 +324,7 @@ public class LeaveService(ApplicationDbContext dbContext, INotificationService n
 
                         Row("Employee", entity.Employee!.FullName);
                         Row("Employee number", entity.Employee.EmployeeNumber);
-                        Row("Leave type", entity.LeaveType.ToString());
+                        Row("Leave type", entity.LeaveType.ToWords());
                         Row("Dates", $"{entity.StartDate:d MMM yyyy} - {entity.EndDate:d MMM yyyy} ({days} day{(days == 1 ? "" : "s")})");
                         Row("Reason", entity.Reason);
                         Row("Contact number during leave", entity.ContactNumber);

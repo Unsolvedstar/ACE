@@ -1,6 +1,7 @@
 using AcmeHR.Application.Common;
 using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Entities;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,13 +11,7 @@ public class NotificationService(ApplicationDbContext dbContext) : INotification
 {
     public async Task CreateAsync(Guid recipientEmployeeId, string message, string? link, CancellationToken cancellationToken = default)
     {
-        dbContext.Notifications.Add(new Notification
-        {
-            Id = Guid.NewGuid(),
-            RecipientEmployeeId = recipientEmployeeId,
-            Message = message,
-            Link = link,
-        });
+        AddForMany([recipientEmployeeId], message, link);
 
         await dbContext.SaveChangesAsync(cancellationToken);
     }
@@ -24,17 +19,24 @@ public class NotificationService(ApplicationDbContext dbContext) : INotification
     public async Task CreateForManyAsync(
         IEnumerable<Guid> recipientEmployeeIds, string message, string? link, CancellationToken cancellationToken = default)
     {
+        AddForMany(recipientEmployeeIds, message, link);
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
+    public void AddForMany(IEnumerable<Guid> recipientEmployeeIds, string message, string? link)
+    {
         var now = DateTime.UtcNow;
         dbContext.Notifications.AddRange(recipientEmployeeIds.Select(id => new Notification
         {
             Id = Guid.NewGuid(),
             RecipientEmployeeId = id,
-            Message = message,
-            Link = link,
+            // A long title or name can make a message longer than its column.
+            Message = message.Shorten(Notification.MaxMessageLength),
+            // Half a link leads nowhere, so one that doesn't fit is left out.
+            Link = link?.Length > Notification.MaxLinkLength ? null : link,
             CreatedAtUtc = now,
         }));
-
-        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<NotificationDto>> GetMineAsync(Guid employeeId, CancellationToken cancellationToken = default)

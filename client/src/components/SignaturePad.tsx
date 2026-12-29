@@ -30,12 +30,24 @@ export const SignaturePad = forwardRef<SignaturePadHandle, SignaturePadProps>(fu
   }));
 
   function getPoint(event: React.PointerEvent<HTMLCanvasElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    const canvas = event.currentTarget;
+    const rect = canvas.getBoundingClientRect();
+    // The field may have changed its size since the drawing began, such as when a phone is turned.
+    return {
+      x: (event.clientX - rect.left) * (canvas.width / rect.width),
+      y: (event.clientY - rect.top) * (canvas.height / rect.height),
+    };
   }
 
   function handlePointerDown(event: React.PointerEvent<HTMLCanvasElement>) {
-    event.currentTarget.setPointerCapture(event.pointerId);
+    const canvas = event.currentTarget;
+    canvas.setPointerCapture(event.pointerId);
+    // How wide the field is depends on the screen. The picture has to be just as wide, or the line ends up
+    // beside the finger.
+    if (!hasDrawnRef.current) {
+      canvas.width = canvas.clientWidth;
+      canvas.height = canvas.clientHeight;
+    }
     isDrawingRef.current = true;
     lastPointRef.current = getPoint(event);
   }
@@ -76,8 +88,6 @@ export const SignaturePad = forwardRef<SignaturePadHandle, SignaturePadProps>(fu
     <div className="flex flex-col gap-2">
       <canvas
         ref={canvasRef}
-        width={500}
-        height={height}
         className="w-full touch-none rounded-md border border-slate-300 bg-white"
         style={{ height }}
         onPointerDown={handlePointerDown}

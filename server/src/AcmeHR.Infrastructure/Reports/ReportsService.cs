@@ -1,6 +1,7 @@
 using System.Globalization;
 using AcmeHR.Application.Reports;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Certificates;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -21,6 +22,13 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
     // double the average maxes it out at 100. Linear and easy to explain, deliberately not
     // calibrated against any external safety benchmark since we don't have one.
     private const double RatioToSubScoreFactor = 50;
+
+    // Comparing sites only says something once at least two of them have incidents (or PPE or
+    // certificate gaps). Until then the average is just that one site's own rate, so it would score
+    // the same after one incident as after forty — always the case with a single site, and usual for a
+    // head office plus one mine. The factor is scored on its own scale instead. For incidents, this
+    // many severity points scores 50 (it is one Critical incident) and more moves it towards 100.
+    private const double StandaloneHalfwayPoints = 10;
 
     private const int RisingTrendScoreBonus = 10;
     private const int FallingTrendScorePenalty = 10;
@@ -70,8 +78,10 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
 
         var pendingLegalAppointments = await dbContext.LegalAppointments
             .CountAsync(p => p.Status == LegalAppointmentStatus.Pending, cancellationToken);
+        // Approved but past its end date is expired, not active — see LegalAppointment.StatusOn.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var activeLegalAppointments = await dbContext.LegalAppointments
-            .CountAsync(p => p.Status == LegalAppointmentStatus.Active, cancellationToken);
+            .CountAsync(p => p.Status == LegalAppointmentStatus.Active && p.ValidTo >= today, cancellationToken);
 
         return new ReportsSummaryDto(
             totalEmployees,
@@ -126,10 +136,10 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
             .Join(dbContext.Employees, r => r.EmployeeId, e => e.Id, (r, e) => e.SiteId)
             .ToListAsync(cancellationToken);
 
-        var certGapSiteIds = await dbContext.Certificates
+        var certGapSiteIds = (await CurrentCertificates.LoadAsync(dbContext, cancellationToken))
             .Where(c => c.ExpiryDate <= dueSoonCutoff)
-            .Join(dbContext.Employees, c => c.EmployeeId, e => e.Id, (c, e) => e.SiteId)
-            .ToListAsync(cancellationToken);
+            .Select(c => c.SiteId)
+            .ToList();
 
         var raw = sites.Select(site =>
         {
@@ -143,6 +153,7 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
                 IncidentsLast30 = siteIncidentsLast30.Count,
                 IncidentsPrior30 = incidentsPrior30Counts.Count(s => s == site.Id),
                 HasCriticalLast30 = siteIncidentsLast30.Any(i => i.Severity == IncidentSeverity.Critical),
+                SeverityPoints = siteIncidentsLast30.Sum(i => SeverityWeight(i.Severity)),
                 IncidentRate = siteIncidentsLast30.Sum(i => SeverityWeight(i.Severity)) / (double)headcount,
                 OverduePpeCount = overduePpeSiteIds.Count(s => s == site.Id),
                 PpeGapRate = overduePpeSiteIds.Count(s => s == site.Id) / (double)headcount,
@@ -156,13 +167,18 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
         var avgIncidentRate = raw.Average(r => r.IncidentRate);
         var avgPpeGapRate = raw.Average(r => r.PpeGapRate);
         var avgCertGapRate = raw.Average(r => r.CertGapRate);
+        var canCompareIncidents = raw.Count(r => r.IncidentRate > 0) > 1;
+        var canComparePpeGaps = raw.Count(r => r.PpeGapRate > 0) > 1;
+        var canCompareCertGaps = raw.Count(r => r.CertGapRate > 0) > 1;
 
         var results = new List<SiteSafetyRiskDto>();
         foreach (var r in raw)
         {
-            var incidentSub = ToSubScore(r.IncidentRate, avgIncidentRate);
-            var ppeSub = ToSubScore(r.PpeGapRate, avgPpeGapRate);
-            var certSub = ToSubScore(r.CertGapRate, avgCertGapRate);
+            var incidentSub = canCompareIncidents
+                ? ToSubScore(r.IncidentRate, avgIncidentRate)
+                : StandaloneIncidentSubScore(r.SeverityPoints);
+            var ppeSub = canComparePpeGaps ? ToSubScore(r.PpeGapRate, avgPpeGapRate) : StandaloneGapSubScore(r.PpeGapRate);
+            var certSub = canCompareCertGaps ? ToSubScore(r.CertGapRate, avgCertGapRate) : StandaloneGapSubScore(r.CertGapRate);
 
             var trend = r.IncidentsLast30 > r.IncidentsPrior30 * (1 + TrendChangeThreshold) ? SafetyRiskTrend.Rising
                 : r.IncidentsLast30 < r.IncidentsPrior30 * (1 - TrendChangeThreshold) ? SafetyRiskTrend.Falling
@@ -195,7 +211,7 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
             results.Add(new SiteSafetyRiskDto(
                 r.Id, r.Name, score, band, trend, r.ActiveEmployeeCount,
                 r.IncidentsLast30, r.IncidentsPrior30, r.OverduePpeCount, r.CertGapCount,
-                BuildContributors(r.IncidentsLast30, r.IncidentsPrior30, r.HasCriticalLast30, trend, avgIncidentRate > 0 ? r.IncidentRate / avgIncidentRate : 0, r.OverduePpeCount, r.CertGapCount)));
+                BuildContributors(r.IncidentsLast30, r.IncidentsPrior30, r.HasCriticalLast30, trend, canCompareIncidents ? r.IncidentRate / avgIncidentRate : 0, r.OverduePpeCount, r.CertGapCount)));
         }
 
         return results.OrderByDescending(d => d.Score).ToList();
@@ -203,6 +219,13 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
 
     private static int ToSubScore(double siteRate, double orgAverageRate) =>
         (int)Math.Clamp(Math.Round((orgAverageRate > 0 ? siteRate / orgAverageRate : 0) * RatioToSubScoreFactor), 0, 100);
+
+    private static int StandaloneIncidentSubScore(int severityPoints) =>
+        (int)Math.Round(100 * severityPoints / (severityPoints + StandaloneHalfwayPoints));
+
+    // Overdue PPE requests or certificate gaps per active employee: one for every two people scores 50.
+    private static int StandaloneGapSubScore(double gapsPerEmployee) =>
+        (int)Math.Clamp(Math.Round(gapsPerEmployee * 100), 0, 100);
 
     private static int SeverityWeight(IncidentSeverity severity) => severity switch
     {
@@ -267,10 +290,11 @@ public class ReportsService(ApplicationDbContext dbContext) : IReportsService
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var dueSoonCutoff = today.AddDays(CertificateDueSoonThresholdDays);
 
-        var expired = await dbContext.Certificates.CountAsync(c => c.ExpiryDate < today, cancellationToken);
-        var dueSoon = await dbContext.Certificates
-            .CountAsync(c => c.ExpiryDate >= today && c.ExpiryDate <= dueSoonCutoff, cancellationToken);
-        var valid = await dbContext.Certificates.CountAsync(c => c.ExpiryDate > dueSoonCutoff, cancellationToken);
+        var certificates = await CurrentCertificates.LoadAsync(dbContext, cancellationToken);
+
+        var expired = certificates.Count(c => c.ExpiryDate < today);
+        var dueSoon = certificates.Count(c => c.ExpiryDate >= today && c.ExpiryDate <= dueSoonCutoff);
+        var valid = certificates.Count(c => c.ExpiryDate > dueSoonCutoff);
 
         return (valid, dueSoon, expired);
     }

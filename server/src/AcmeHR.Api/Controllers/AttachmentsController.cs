@@ -11,6 +11,7 @@ namespace AcmeHR.Api.Controllers;
 [Route("api/[controller]")]
 public class AttachmentsController(IAttachmentService attachmentService) : ControllerBase
 {
+    // Also in client/src/api/attachments.ts, client/nginx.conf and mobile/src/offline/pickedPhoto.ts.
     private const long MaxUploadBytes = 10 * 1024 * 1024;
 
     [HttpPost("{entityType:int}/{entityId:guid}")]

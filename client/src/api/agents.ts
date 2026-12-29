@@ -9,6 +9,9 @@ import type {
   SuggestTaskFieldsRequest,
 } from "../types/agent";
 
+// A model that runs on the server itself can need minutes. The server gives up on it after three.
+const ASSISTANT_TIMEOUT_MS = 200_000;
+
 export async function getOrCreateConversation(boardId: string): Promise<AgentConversationDto> {
   const { data } = await apiClient.get<AgentConversationDto>(`/boards/${boardId}/agent/conversation`);
   return data;
@@ -23,7 +26,9 @@ export async function sendAgentMessage(
   boardId: string,
   request: SendAgentMessageRequest,
 ): Promise<AgentChatTurnResultDto> {
-  const { data } = await apiClient.post<AgentChatTurnResultDto>(`/boards/${boardId}/agent/messages`, request);
+  const { data } = await apiClient.post<AgentChatTurnResultDto>(`/boards/${boardId}/agent/messages`, request, {
+    timeout: ASSISTANT_TIMEOUT_MS,
+  });
   return data;
 }
 
@@ -38,6 +43,8 @@ export async function suggestTaskFields(
   boardId: string,
   request: SuggestTaskFieldsRequest,
 ): Promise<AgentTaskSuggestionDto> {
-  const { data } = await apiClient.post<AgentTaskSuggestionDto>(`/boards/${boardId}/agent/suggest-task`, request);
+  const { data } = await apiClient.post<AgentTaskSuggestionDto>(`/boards/${boardId}/agent/suggest-task`, request, {
+    timeout: ASSISTANT_TIMEOUT_MS,
+  });
   return data;
 }

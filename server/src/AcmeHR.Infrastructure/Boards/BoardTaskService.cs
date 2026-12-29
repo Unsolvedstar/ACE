@@ -1,3 +1,4 @@
+using AcmeHR.Application.Attachments;
 using AcmeHR.Application.Boards;
 using AcmeHR.Application.Common;
 using AcmeHR.Application.Notifications;
@@ -11,8 +12,13 @@ using QuestPDF.Helpers;
 
 namespace AcmeHR.Infrastructure.Boards;
 
-public class BoardTaskService(ApplicationDbContext dbContext, INotificationService notificationService) : IBoardTaskService
+public class BoardTaskService(
+    ApplicationDbContext dbContext,
+    INotificationService notificationService,
+    IAttachmentService attachmentService) : IBoardTaskService
 {
+    private static readonly CreateBoardTaskRequestValidator CreateValidator = new();
+
     public async Task<Result<BoardTaskDto>> CreateAsync(
         Guid boardId, Guid creatorEmployeeId, CreateBoardTaskRequest request, CancellationToken cancellationToken = default)
     {
@@ -28,14 +34,16 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
             return Result<BoardTaskDto>.Failure("Only board members can create tasks.");
         }
 
-        if (request.AssigneeEmployeeId.HasValue)
+        // Workflows and the assistant create tasks too, and those requests haven't been checked before.
+        var validation = CreateValidator.Validate(request);
+        if (!validation.IsValid)
         {
-            var isMember = await dbContext.BoardMembers
-                .AnyAsync(m => m.BoardId == boardId && m.EmployeeId == request.AssigneeEmployeeId.Value, cancellationToken);
-            if (!isMember)
-            {
-                return Result<BoardTaskDto>.Failure("The assignee must be a member of this board.");
-            }
+            return Result<BoardTaskDto>.Failure(string.Join(" ", validation.Errors.Select(e => e.ErrorMessage)));
+        }
+
+        if (request.AssigneeEmployeeId.HasValue && !await CanBeAssignedAsync(boardId, request.AssigneeEmployeeId.Value, cancellationToken))
+        {
+            return Result<BoardTaskDto>.Failure("The assignee must be an active member of this board.");
         }
 
         var task = new BoardTask
@@ -47,15 +55,17 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
             AssigneeEmployeeId = request.AssigneeEmployeeId,
             CreatedByEmployeeId = creatorEmployeeId,
             DueDate = request.DueDate,
+            Status = request.Status,
+            CompletedAtUtc = request.Status == BoardTaskStatus.Done ? DateTime.UtcNow : null,
         };
 
         dbContext.BoardTasks.Add(task);
         await dbContext.SaveChangesAsync(cancellationToken);
 
-        if (request.AssigneeEmployeeId.HasValue)
+        if (task.AssigneeEmployeeId is { } assigneeId && assigneeId != creatorEmployeeId)
         {
             await notificationService.CreateAsync(
-                request.AssigneeEmployeeId.Value,
+                assigneeId,
                 $"You were assigned a new task: \"{task.Title}\".",
                 $"/kpi/boards/{boardId}",
                 cancellationToken);
@@ -144,14 +154,12 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
             return Result<BoardTaskDto>.Failure("Task not found.");
         }
 
-        if (request.AssigneeEmployeeId.HasValue)
+        // Only someone new has to be a member: a completed task keeps its assignee after they have left
+        // the board, and should still be editable.
+        var hasNewAssignee = request.AssigneeEmployeeId.HasValue && request.AssigneeEmployeeId != task.AssigneeEmployeeId;
+        if (hasNewAssignee && !await CanBeAssignedAsync(boardId, request.AssigneeEmployeeId!.Value, cancellationToken))
         {
-            var isMember = await dbContext.BoardMembers
-                .AnyAsync(m => m.BoardId == boardId && m.EmployeeId == request.AssigneeEmployeeId.Value, cancellationToken);
-            if (!isMember)
-            {
-                return Result<BoardTaskDto>.Failure("The assignee must be a member of this board.");
-            }
+            return Result<BoardTaskDto>.Failure("The assignee must be an active member of this board.");
         }
 
         task.Title = request.Title;
@@ -159,6 +167,15 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
         task.AssigneeEmployeeId = request.AssigneeEmployeeId;
         task.DueDate = request.DueDate;
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (hasNewAssignee && task.AssigneeEmployeeId is { } assigneeId && assigneeId != requesterId)
+        {
+            await notificationService.CreateAsync(
+                assigneeId,
+                $"You were assigned the task \"{task.Title}\".",
+                $"/kpi/boards/{boardId}",
+                cancellationToken);
+        }
 
         return Result<BoardTaskDto>.Success(await LoadDtoAsync(taskId, cancellationToken));
     }
@@ -187,15 +204,26 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
             return Result<BoardTaskDto>.Failure("Only board members can change this task's status.");
         }
 
+        // Moving a task to where it already is, such as with a second tap, changes nothing: it keeps the
+        // date it was completed on, and nobody has to hear about it twice.
+        if (task.Status == request.Status)
+        {
+            return Result<BoardTaskDto>.Success(await LoadDtoAsync(taskId, cancellationToken));
+        }
+
         task.Status = request.Status;
         task.CompletedAtUtc = request.Status == BoardTaskStatus.Done ? DateTime.UtcNow : null;
         await dbContext.SaveChangesAsync(cancellationToken);
+
+        var message = task.Status == BoardTaskStatus.Done
+            ? $"\"{task.Title}\" was completed."
+            : $"\"{task.Title}\" was moved to {task.Status.ToWords()}.";
 
         if (isAssignee && !isOwner)
         {
             await notificationService.CreateAsync(
                 board.OwnerEmployeeId,
-                $"\"{task.Title}\" was moved to {task.Status}.",
+                message,
                 $"/kpi/boards/{boardId}",
                 cancellationToken);
         }
@@ -203,7 +231,7 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
         {
             await notificationService.CreateAsync(
                 task.AssigneeEmployeeId.Value,
-                $"\"{task.Title}\" was moved to {task.Status}.",
+                message,
                 $"/kpi/boards/{boardId}",
                 cancellationToken);
         }
@@ -233,6 +261,7 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
 
         dbContext.BoardTasks.Remove(task);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await attachmentService.DeleteForEntityAsync(AttachmentEntityType.BoardTask, taskId);
 
         return Result<bool>.Success(true);
     }
@@ -355,6 +384,10 @@ public class BoardTaskService(ApplicationDbContext dbContext, INotificationServi
         var diff = ((int)date.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
         return date.AddDays(-diff);
     }
+
+    private Task<bool> CanBeAssignedAsync(Guid boardId, Guid employeeId, CancellationToken cancellationToken) =>
+        dbContext.BoardMembers.AnyAsync(
+            m => m.BoardId == boardId && m.EmployeeId == employeeId && m.Employee!.IsActive, cancellationToken);
 
     private async Task<bool?> CheckAccessAsync(Guid boardId, Guid requesterId, CancellationToken cancellationToken)
     {

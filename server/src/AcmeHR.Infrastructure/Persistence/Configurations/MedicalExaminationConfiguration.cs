@@ -17,10 +17,10 @@ public class MedicalExaminationConfiguration : IEntityTypeConfiguration<MedicalE
             .HasMaxLength(30);
 
         builder.Property(m => m.Restrictions)
-            .HasMaxLength(500);
+            .HasMaxLength(2000);
 
         builder.Property(m => m.Notes)
-            .HasMaxLength(1000);
+            .HasMaxLength(2000);
 
         builder.HasOne(m => m.Employee)
             .WithMany()

@@ -1,5 +1,19 @@
-import { describe, expect, it } from "vitest";
-import { formatDuration, formatFileSize } from "./format";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { formatDuration, formatFileSize, today } from "./format";
+
+describe("today", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("is the date on the calendar here, also just after midnight and just before", () => {
+    vi.useFakeTimers();
+
+    vi.setSystemTime(new Date(2027, 0, 5, 0, 30));
+    expect(today()).toBe("2027-01-05");
+
+    vi.setSystemTime(new Date(2027, 10, 25, 23, 30));
+    expect(today()).toBe("2027-11-25");
+  });
+});
 
 describe("formatFileSize", () => {
   it("formats bytes under 1KB", () => {

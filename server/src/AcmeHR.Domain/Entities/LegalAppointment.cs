@@ -24,4 +24,11 @@ public class LegalAppointment
 
     public DateTime? RevokedAtUtc { get; set; }
     public string? RevokedNotes { get; set; }
+
+    /// <summary>
+    /// The status to show and count on a given date: an approved appointment is only Active up to and
+    /// including its ValidTo date, and Expired after that.
+    /// </summary>
+    public LegalAppointmentStatus StatusOn(DateOnly date) =>
+        Status == LegalAppointmentStatus.Active && ValidTo < date ? LegalAppointmentStatus.Expired : Status;
 }

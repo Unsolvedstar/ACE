@@ -1,10 +1,10 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { CheckCircle2, XCircle } from "lucide-react";
 
 type ToastTone = "success" | "error";
 
 interface Toast {
-  id: string;
+  id: number;
   message: string;
   tone: ToastTone;
 }
@@ -16,20 +16,24 @@ interface ToastContextValue {
 
 const ToastContext = createContext<ToastContextValue | undefined>(undefined);
 
-const TOAST_DURATION_MS = 4000;
+// What went wrong takes longer to read than that something worked.
+const TOAST_DURATION_MS: Record<ToastTone, number> = { success: 4000, error: 10_000 };
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const lastId = useRef(0);
 
-  const dismiss = useCallback((id: string) => {
+  const dismiss = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const push = useCallback(
     (message: string, tone: ToastTone) => {
-      const id = crypto.randomUUID();
-      setToasts((prev) => [...prev, { id, message, tone }]);
-      setTimeout(() => dismiss(id), TOAST_DURATION_MS);
+      lastId.current += 1;
+      const id = lastId.current;
+      // Once is enough for the same message, such as when several things fail for the same reason.
+      setToasts((prev) => [...prev.filter((t) => t.message !== message), { id, message, tone }]);
+      setTimeout(() => dismiss(id), TOAST_DURATION_MS[tone]);
     },
     [dismiss],
   );
@@ -40,12 +44,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   return (
     <ToastContext.Provider value={{ showSuccess, showError }}>
       {children}
-      <div className="pointer-events-none fixed bottom-4 right-4 z-[100] flex flex-col gap-2">
+      {/* Above the dock on a phone, and beside it on a wider screen. */}
+      <div className="pointer-events-none fixed inset-x-4 bottom-20 z-[100] flex flex-col items-end gap-2 sm:bottom-4">
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            role="status"
-            className={`pointer-events-auto flex items-center gap-2 rounded-lg border px-4 py-3 text-sm shadow-lg ${
+            role={toast.tone === "success" ? "status" : "alert"}
+            className={`pointer-events-auto flex max-w-md items-center gap-2 rounded-lg border px-4 py-3 text-sm shadow-lg ${
               toast.tone === "success"
                 ? "border-emerald-200 bg-emerald-50 text-emerald-800"
                 : "border-red-200 bg-red-50 text-red-800"

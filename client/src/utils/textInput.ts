@@ -3,9 +3,10 @@
  * Applied in onChange so typing, pasting, and autofill are all covered the same way.
  */
 
-/** Letters, spaces, hyphens, and apostrophes — for person names (e.g. "Mary-Anne O'Neil"). */
+/** Letters of any language, spaces, hyphens, and apostrophes — for person names (e.g. "Zoë-Anne O'Neil"). Phones and
+ * word processors like to turn an apostrophe into a curly one. */
 export function sanitizeLettersOnly(value: string): string {
-  return value.replace(/[^A-Za-z\s'-]/g, "");
+  return value.replace(/[‘’]/g, "'").replace(/[^\p{L}\p{M}\s'-]/gu, "");
 }
 
 /** Letters, digits, and hyphens — employee numbers are alphanumeric IDs (e.g. "LM-1024"), not pure numbers. */

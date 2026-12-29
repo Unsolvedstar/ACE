@@ -66,6 +66,23 @@ services:
         sync: false
       - key: Storage__S3SecretAccessKey
         sync: false
+      # Optional: the mail server that sends the links for "Forgot password". As long as the host or
+      # the sender is empty, people are told to ask their administrator instead. Free web services
+      # can't reach the usual mail ports (25, 465 and 587), so this takes a mail provider that also
+      # listens on 2525. On a paid plan, 587 works too.
+      - key: Email__Host
+        sync: false
+      - key: Email__Port
+        value: "2525"
+      - key: Email__From
+        sync: false
+      - key: Email__User
+        sync: false
+      - key: Email__Password
+        sync: false
+      # Must match the client service's public URL, like Cors__AllowedOrigins__0 above.
+      - key: Email__PortalUrl
+        value: https://acme-hr-client.onrender.com
 
   - type: web
     name: acme-hr-client

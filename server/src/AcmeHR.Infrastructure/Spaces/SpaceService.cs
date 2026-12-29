@@ -30,7 +30,7 @@ public class SpaceService(ApplicationDbContext dbContext, INotificationService n
         var memberIds = request.InitialMemberEmployeeIds.Distinct().Where(id => id != ownerEmployeeId).ToList();
         if (memberIds.Count > 0)
         {
-            var validCount = await dbContext.Employees.CountAsync(e => memberIds.Contains(e.Id), cancellationToken);
+            var validCount = await dbContext.Employees.CountAsync(e => memberIds.Contains(e.Id) && e.IsActive, cancellationToken);
             if (validCount != memberIds.Count)
             {
                 return Result<SpaceDto>.Failure("One or more selected members could not be found.");
@@ -135,7 +135,7 @@ public class SpaceService(ApplicationDbContext dbContext, INotificationService n
             return Result<SpaceDto>.Failure("Only the space owner can add members.");
         }
 
-        var employeeExists = await dbContext.Employees.AnyAsync(e => e.Id == request.EmployeeId, cancellationToken);
+        var employeeExists = await dbContext.Employees.AnyAsync(e => e.Id == request.EmployeeId && e.IsActive, cancellationToken);
         if (!employeeExists)
         {
             return Result<SpaceDto>.Failure("Employee not found.");
@@ -169,6 +169,11 @@ public class SpaceService(ApplicationDbContext dbContext, INotificationService n
         if (space.OwnerEmployeeId != ownerEmployeeId)
         {
             return Result<SpaceDto>.Failure("Only the space owner can remove members.");
+        }
+
+        if (employeeId == space.OwnerEmployeeId)
+        {
+            return Result<SpaceDto>.Failure("The owner can't be removed from their own space.");
         }
 
         var member = await dbContext.SpaceMembers

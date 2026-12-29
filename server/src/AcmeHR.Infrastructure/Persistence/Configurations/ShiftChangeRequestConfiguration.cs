@@ -14,17 +14,19 @@ public class ShiftChangeRequestConfiguration : IEntityTypeConfiguration<ShiftCha
 
         builder.Property(r => r.Reason)
             .IsRequired()
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
         builder.Property(r => r.Comments)
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
         builder.Property(r => r.RejectionReason)
-            .HasMaxLength(500);
+            .HasMaxLength(1000);
 
+        // A decision only counts if nobody else has made one in the meantime.
         builder.Property(r => r.Status)
             .HasConversion<string>()
-            .HasMaxLength(30);
+            .HasMaxLength(30)
+            .IsConcurrencyToken();
 
         builder.Property(r => r.RequestedShiftType)
             .HasConversion<string>()

@@ -23,6 +23,24 @@ public class PpeServiceTests
     }
 
     [Fact]
+    public async Task Review_OwnRequest_IsRefusedAndLeftForAnotherSafetyOfficer()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var requester = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var otherOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new PpeService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(requester.Id, new SubmitPpeRequest(PpeItemType.Gloves, "L", 1, "Torn"));
+
+        var own = await service.ReviewAsync(submitted.Value!.Id, requester.Id, new ReviewPpeRequest(true, null));
+
+        Assert.False(own.Succeeded);
+        Assert.Equal("You cannot review your own PPE request.", own.Error);
+
+        var other = await service.ReviewAsync(submitted.Value.Id, otherOfficer.Id, new ReviewPpeRequest(true, null));
+        Assert.Equal(PpeRequestStatus.Approved, other.Value!.Status);
+    }
+
+    [Fact]
     public async Task FullWorkflow_SubmitApproveIssue_MovesThroughStatusesCorrectly()
     {
         using var dbContext = TestDbContextFactory.Create();
@@ -80,5 +98,25 @@ public class PpeServiceTests
         var result = await service.MarkIssuedAsync(submitted.Value!.Id, safetyOfficer.Id);
 
         Assert.False(result.Succeeded);
+    }
+
+    [Fact]
+    public async Task Notifications_NameTheItemInWords()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var safetyOfficer = dbContext.AddEmployee(EmployeeRole.SafetyOfficer);
+        var service = new PpeService(dbContext, new NotificationService(dbContext));
+        var submitted = await service.SubmitAsync(employee.Id, new SubmitPpeRequest(PpeItemType.SafetyBoots, "9", 1, "Worn out"));
+
+        await service.ReviewAsync(submitted.Value!.Id, safetyOfficer.Id, new ReviewPpeRequest(true, null));
+        await service.MarkIssuedAsync(submitted.Value.Id, safetyOfficer.Id);
+
+        Assert.Equal(
+            [
+                "Your PPE request (Safety Boots x1) was approved and is awaiting issue.",
+                "Your PPE request (Safety Boots x1) has been issued.",
+            ],
+            dbContext.Notifications.OrderBy(n => n.CreatedAtUtc).Select(n => n.Message));
     }
 }

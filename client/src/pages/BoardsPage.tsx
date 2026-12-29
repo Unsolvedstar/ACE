@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Plus } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { createBoard, getMyBoards } from "../api/boards";
 import { extractErrorMessage } from "../api/client";
 import { BoardCard } from "../components/boards/BoardCard";
 import { BoardMemberPicker } from "../components/boards/BoardMemberPicker";
+import { Dialog } from "../components/Dialog";
 import { KpiSkeletonCard } from "../components/KpiSkeletons";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
+import { useLoad } from "../lib/useLoad";
 import { BoardPriority, BoardPriorityLabels, type BoardDto } from "../types/board";
 
 const inputClasses =
@@ -15,9 +19,9 @@ const labelClasses = "flex flex-col gap-1 text-sm text-slate-600";
 
 export function BoardsPage() {
   const { session } = useAuth();
+  const { showSuccess } = useToast();
 
   const [boards, setBoards] = useState<BoardDto[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -28,21 +32,12 @@ export function BoardsPage() {
   const [memberIds, setMemberIds] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const loadBoards = useCallback(async () => {
-    try {
-      setBoards(await getMyBoards());
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
+  const load = useCallback(async () => setBoards(await getMyBoards()), []);
+  const page = useLoad(load);
 
-  useEffect(() => {
-    loadBoards();
-  }, [loadBoards]);
-
-  function resetForm() {
+  function closeForm() {
+    setIsCreateOpen(false);
+    setError(null);
     setName("");
     setDescription("");
     setPriority(BoardPriority.Normal);
@@ -61,9 +56,9 @@ export function BoardsPage() {
         deadline: deadline || undefined,
         initialMemberEmployeeIds: memberIds,
       });
-      resetForm();
-      setIsCreateOpen(false);
-      await loadBoards();
+      closeForm();
+      showSuccess("The board was created.");
+      await page.reload();
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -124,7 +119,7 @@ export function BoardsPage() {
   ];
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-slate-900">Boards</h2>
         <button
@@ -138,42 +133,36 @@ export function BoardsPage() {
       </div>
 
       {isCreateOpen && (
-        <div className="fixed inset-0 z-[90] flex items-center justify-center bg-ink-950/60 px-4">
-          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl font-['Inter']">
-            <h3 className="mb-4 text-sm font-semibold text-slate-900">Create board</h3>
-            <StepForm
-              theme="dark"
-              steps={createSteps}
-              onSubmit={handleCreateSubmit}
-              submitLabel="Create board"
-              submittingLabel="Creating..."
-              isSubmitting={isSubmitting}
-              error={error}
-            />
-            <button
-              type="button"
-              onClick={() => {
-                setIsCreateOpen(false);
-                resetForm();
-              }}
-              className="mt-3 text-xs text-slate-500 hover:text-slate-600 hover:underline"
-            >
-              Cancel
-            </button>
-          </div>
-        </div>
+        <Dialog title="Create board">
+          <StepForm
+            theme="dark"
+            steps={createSteps}
+            onSubmit={handleCreateSubmit}
+            submitLabel="Create board"
+            submittingLabel="Creating..."
+            isSubmitting={isSubmitting}
+            error={error}
+          />
+          <button
+            type="button"
+            onClick={closeForm}
+            className="mt-3 text-xs text-slate-500 hover:text-slate-600 hover:underline"
+          >
+            Cancel
+          </button>
+        </Dialog>
       )}
 
-      {isLoading ? (
+      {page.status === "loading" ? (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           <KpiSkeletonCard />
           <KpiSkeletonCard />
           <KpiSkeletonCard />
         </div>
       ) : boards.length === 0 ? (
-        <p className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
+        <EmptyNote className="rounded-xl border border-slate-200 bg-white px-6 py-8 text-center text-sm text-slate-500">
           No boards yet.
-        </p>
+        </EmptyNote>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
           {boards.map((board) => (
@@ -181,8 +170,6 @@ export function BoardsPage() {
           ))}
         </div>
       )}
-
-      {error && !isCreateOpen && <p className="text-sm text-red-600">{error}</p>}
-    </div>
+    </LoadStatus>
   );
 }

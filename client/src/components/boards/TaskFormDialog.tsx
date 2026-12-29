@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { Sparkles, X } from "lucide-react";
 import { suggestTaskFields } from "../../api/agents";
 import { extractErrorMessage } from "../../api/client";
 import type { BoardMemberDto, BoardTaskDto } from "../../types/board";
+import { Dialog } from "../Dialog";
 
 const inputClasses =
   "rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15";
@@ -32,8 +33,8 @@ export function TaskFormDialog({ boardId, members, task, isSubmitting, error, on
     assigneeEmployeeId: task?.assigneeEmployeeId ?? "",
     dueDate: task?.dueDate ?? "",
   });
-  const [touchedAssignee, setTouchedAssignee] = useState(false);
-  const [touchedDueDate, setTouchedDueDate] = useState(false);
+  // What someone has chosen, a suggestion doesn't change. That includes what they choose while it is on its way.
+  const chosen = useRef({ assignee: !!task?.assigneeEmployeeId, dueDate: !!task?.dueDate });
   const [isSuggesting, setIsSuggesting] = useState(false);
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const [assigneeReason, setAssigneeReason] = useState<string | null>(null);
@@ -56,11 +57,11 @@ export function TaskFormDialog({ boardId, members, task, isSubmitting, error, on
         descriptionDraft: values.description || undefined,
       });
 
-      if (!touchedAssignee && !values.assigneeEmployeeId && suggestion.suggestedAssigneeEmployeeId) {
+      if (!chosen.current.assignee && suggestion.suggestedAssigneeEmployeeId) {
         setValues((prev) => ({ ...prev, assigneeEmployeeId: suggestion.suggestedAssigneeEmployeeId! }));
         setAssigneeReason(suggestion.suggestedAssigneeReason);
       }
-      if (!touchedDueDate && !values.dueDate && suggestion.suggestedDueDate) {
+      if (!chosen.current.dueDate && suggestion.suggestedDueDate) {
         setValues((prev) => ({ ...prev, dueDate: suggestion.suggestedDueDate! }));
         setDueDateReason(suggestion.suggestedDueDateReason);
       }
@@ -75,112 +76,113 @@ export function TaskFormDialog({ boardId, members, task, isSubmitting, error, on
   }
 
   return (
-    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-ink-950/60 px-4">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl font-['Inter']">
-        <h3 className="mb-4 text-sm font-semibold text-slate-900">{task ? "Edit task" : "New task"}</h3>
-        <form onSubmit={handleSubmit} className="flex flex-col gap-3">
-          <label className={labelClasses}>
-            <span className="flex items-center justify-between gap-2">
-              Title
-              <button
-                type="button"
-                disabled={!values.title.trim() || isSuggesting}
-                onClick={handleSuggest}
-                className="flex items-center gap-1 text-[11px] font-medium text-gold-700 transition-colors hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
-              >
-                <Sparkles className="h-3 w-3" />
-                {isSuggesting ? "Suggesting..." : "Suggest"}
-              </button>
-            </span>
-            <input
-              required
-              autoFocus
-              value={values.title}
-              onChange={(e) => setValues((prev) => ({ ...prev, title: e.target.value }))}
-              className={inputClasses}
-            />
-          </label>
-          <label className={labelClasses}>
-            Description (optional)
-            <textarea
-              rows={2}
-              value={values.description}
-              onChange={(e) => setValues((prev) => ({ ...prev, description: e.target.value }))}
-              className={inputClasses}
-            />
-          </label>
-          {suggestError && <p className="text-xs text-red-600">{suggestError}</p>}
-          {priorityHint && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-gold-500/40 bg-gold-500/10 px-3 py-2 text-xs text-gold-700">
-              <span>
-                Suggested priority: <strong>{priorityHint.label}</strong>
-                {priorityHint.reason && <span className="text-gold-700"> — {priorityHint.reason}</span>}
-              </span>
-              <button
-                type="button"
-                onClick={() => setPriorityHint(null)}
-                aria-label="Dismiss"
-                className="shrink-0 text-gold-700 hover:text-gold-600"
-              >
-                <X className="h-3 w-3" />
-              </button>
-            </div>
-          )}
-          <label className={labelClasses}>
-            Assign to
-            <select
-              value={values.assigneeEmployeeId}
-              onChange={(e) => {
-                setTouchedAssignee(true);
-                setAssigneeReason(null);
-                setValues((prev) => ({ ...prev, assigneeEmployeeId: e.target.value }));
-              }}
-              className={inputClasses}
-            >
-              <option value="">Unassigned</option>
-              {members.map((member) => (
-                <option key={member.employeeId} value={member.employeeId}>
-                  {member.employeeName}
-                </option>
-              ))}
-            </select>
-            {assigneeReason && <span className="text-xs text-slate-500">{assigneeReason}</span>}
-          </label>
-          <label className={labelClasses}>
-            Due date (optional)
-            <input
-              type="date"
-              value={values.dueDate}
-              onChange={(e) => {
-                setTouchedDueDate(true);
-                setDueDateReason(null);
-                setValues((prev) => ({ ...prev, dueDate: e.target.value }));
-              }}
-              className={inputClasses}
-            />
-            {dueDateReason && <span className="text-xs text-slate-500">{dueDateReason}</span>}
-          </label>
-
-          {error && <p className="text-sm text-red-600">{error}</p>}
-
-          <div className="mt-1 flex items-center gap-2">
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="rounded-lg bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
-            >
-              {isSubmitting ? "Saving..." : task ? "Save changes" : "Create task"}
-            </button>
+    <Dialog title={task ? "Edit task" : "New task"} width="max-w-md">
+      <form onSubmit={handleSubmit} className="flex flex-col gap-3">
+        <div className={labelClasses}>
+          <span className="flex items-center justify-between gap-2">
+            <label htmlFor="task-title">Title</label>
             <button
               type="button"
-              onClick={onClose}
-              className="text-xs text-slate-500 hover:text-slate-600 hover:underline"
+              disabled={!values.title.trim() || isSuggesting}
+              onClick={handleSuggest}
+              className="flex items-center gap-1 text-[11px] font-medium text-gold-700 transition-colors hover:underline disabled:cursor-not-allowed disabled:text-slate-400 disabled:no-underline"
             >
-              Cancel
+              <Sparkles className="h-3 w-3" />
+              {isSuggesting ? "Suggesting..." : "Suggest"}
+            </button>
+          </span>
+          <input
+            required
+            autoFocus
+            id="task-title"
+            value={values.title}
+            onChange={(e) => setValues((prev) => ({ ...prev, title: e.target.value }))}
+            className={inputClasses}
+          />
+        </div>
+        <label className={labelClasses}>
+          Description (optional)
+          <textarea
+            rows={2}
+            value={values.description}
+            onChange={(e) => setValues((prev) => ({ ...prev, description: e.target.value }))}
+            className={inputClasses}
+          />
+        </label>
+        {suggestError && <p className="text-xs text-red-600">{suggestError}</p>}
+        {priorityHint && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-gold-500/40 bg-gold-500/10 px-3 py-2 text-xs text-gold-700">
+            <span>
+              Suggested priority: <strong>{priorityHint.label}</strong>
+              {priorityHint.reason && <span className="text-gold-700"> — {priorityHint.reason}</span>}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPriorityHint(null)}
+              aria-label="Dismiss"
+              className="shrink-0 text-gold-700 hover:text-gold-600"
+            >
+              <X className="h-3 w-3" />
             </button>
           </div>
-        </form>
-      </div>
-    </div>
+        )}
+        <label className={labelClasses}>
+          Assign to
+          <select
+            value={values.assigneeEmployeeId}
+            onChange={(e) => {
+              chosen.current.assignee = true;
+              setAssigneeReason(null);
+              setValues((prev) => ({ ...prev, assigneeEmployeeId: e.target.value }));
+            }}
+            className={inputClasses}
+          >
+            <option value="">Unassigned</option>
+            {task?.assigneeEmployeeId && !members.some((m) => m.employeeId === task.assigneeEmployeeId) && (
+              <option value={task.assigneeEmployeeId}>{task.assigneeEmployeeName} (no longer on this board)</option>
+            )}
+            {members.map((member) => (
+              <option key={member.employeeId} value={member.employeeId}>
+                {member.employeeName}
+              </option>
+            ))}
+          </select>
+          {assigneeReason && <span className="text-xs text-slate-500">{assigneeReason}</span>}
+        </label>
+        <label className={labelClasses}>
+          Due date (optional)
+          <input
+            type="date"
+            value={values.dueDate}
+            onChange={(e) => {
+              chosen.current.dueDate = true;
+              setDueDateReason(null);
+              setValues((prev) => ({ ...prev, dueDate: e.target.value }));
+            }}
+            className={inputClasses}
+          />
+          {dueDateReason && <span className="text-xs text-slate-500">{dueDateReason}</span>}
+        </label>
+
+        {error && <p className="text-sm text-red-600">{error}</p>}
+
+        <div className="mt-1 flex items-center gap-2">
+          <button
+            type="submit"
+            disabled={isSubmitting}
+            className="rounded-lg bg-gold-600 px-4 py-2 text-sm font-semibold text-white transition-colors hover:bg-gold-500 disabled:opacity-50"
+          >
+            {isSubmitting ? "Saving..." : task ? "Save changes" : "Create task"}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-xs text-slate-500 hover:text-slate-600 hover:underline"
+          >
+            Cancel
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }

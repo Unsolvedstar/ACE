@@ -67,4 +67,7 @@ public class S3FileStorage : IFileStorage
             return null;
         }
     }
+
+    public Task DeleteAsync(string storageKey, CancellationToken cancellationToken = default) =>
+        client.DeleteObjectAsync(bucketName, storageKey, cancellationToken);
 }

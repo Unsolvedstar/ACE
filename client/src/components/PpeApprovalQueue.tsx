@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { EmptyNote } from "./LoadStatus";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
 import { PpeItemTypeLabels, type PpeRequestDto } from "../types/ppe";
 
@@ -7,11 +9,20 @@ interface PpeApprovalQueueProps {
   items: PpeRequestDto[];
   isBusy: boolean;
   canManage: boolean;
-  onApprove: (id: string) => void;
-  onReject: (id: string, reason: string) => void;
+  currentEmployeeId: string | undefined;
+  onApprove: (id: string) => Promise<boolean>;
+  /** Resolves to whether it worked. What was typed or drawn stays there if it didn't. */
+  onReject: (id: string, reason: string) => Promise<boolean>;
 }
 
-export function PpeApprovalQueue({ items, isBusy, canManage, onApprove, onReject }: PpeApprovalQueueProps) {
+export function PpeApprovalQueue({
+  items,
+  isBusy,
+  canManage,
+  currentEmployeeId,
+  onApprove,
+  onReject,
+}: PpeApprovalQueueProps) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
 
@@ -20,19 +31,19 @@ export function PpeApprovalQueue({ items, isBusy, canManage, onApprove, onReject
     setReason("");
   }
 
-  function confirmReject(id: string) {
-    onReject(id, reason);
-    setRejectingId(null);
-    setReason("");
+  async function confirmReject(id: string) {
+    if (await onReject(id, reason)) setRejectingId(null);
   }
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
       <div className="border-b border-slate-200 px-6 py-4">
-        <h3 className="text-sm font-semibold text-slate-900">Pending my approval (Safety Officer)</h3>
+        <h3 className="text-sm font-semibold text-slate-900">
+          {canManage ? "Pending my approval (Safety Officer)" : "Waiting for a Safety Officer"}
+        </h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">Nothing pending approval.</p>
+        <EmptyNote>Nothing pending approval.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => (
@@ -46,7 +57,8 @@ export function PpeApprovalQueue({ items, isBusy, canManage, onApprove, onReject
                   </p>
                   <p className="mt-1 text-xs text-slate-500">Reason: {item.reason}</p>
                 </div>
-                {canManage && (
+                {canManage && item.employeeId === currentEmployeeId && <OwnRequestNote />}
+                {canManage && item.employeeId !== currentEmployeeId && (
                   <div className="flex gap-2">
                     <button
                       type="button"

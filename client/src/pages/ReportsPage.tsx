@@ -1,12 +1,14 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { AlertTriangle, Award, CalendarOff, Download, HardHat, Scale, Users } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
-import { extractErrorMessage } from "../api/client";
 import { getReportsSummary, getSiteSafetyRisk } from "../api/reports";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { SiteSafetyRiskPanel } from "../components/SiteSafetyRiskPanel";
 import { StatCard } from "../components/StatCard";
 import { useToast } from "../components/ToastProvider";
 import { downloadCsv } from "../lib/csv";
+import { today } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole, EmployeeRoleLabels } from "../types/auth";
 import { IncidentSeverityLabels } from "../types/incident";
 import type { ReportsSummaryDto, SiteSafetyRiskDto } from "../types/reports";
@@ -20,17 +22,12 @@ export function ReportsPage() {
 
   const [summary, setSummary] = useState<ReportsSummaryDto | null>(null);
   const [siteSafetyRisk, setSiteSafetyRisk] = useState<SiteSafetyRiskDto[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!isAllowed) return;
-    getReportsSummary()
-      .then(setSummary)
-      .catch((err) => setError(extractErrorMessage(err)));
-    getSiteSafetyRisk()
-      .then(setSiteSafetyRisk)
-      .catch((err) => setError(extractErrorMessage(err)));
-  }, [isAllowed]);
+  const load = useCallback(
+    () => Promise.all([getReportsSummary().then(setSummary), getSiteSafetyRisk().then(setSiteSafetyRisk)]),
+    [],
+  );
+  const page = useLoad(load, isAllowed);
 
   if (!isAllowed) {
     return (
@@ -42,17 +39,13 @@ export function ReportsPage() {
     );
   }
 
-  if (error) {
-    return <p className="text-sm text-red-600">{error}</p>;
-  }
-
   if (!summary) {
-    return <p className="text-sm text-slate-500">Loading...</p>;
+    return <LoadStatus state={page}>{page.isLoading && <EmptyNote>Loading...</EmptyNote>}</LoadStatus>;
   }
 
   function handleExportCsv() {
     if (!summary) return;
-    downloadCsv(`reports-summary-${new Date().toISOString().slice(0, 10)}.csv`, ["Metric", "Value"], [
+    downloadCsv(`reports-summary-${today()}.csv`, ["Metric", "Value"], [
       ["Active employees", summary.activeEmployees],
       ["Total employees", summary.totalEmployees],
       ["Open incidents", summary.openIncidents],
@@ -72,7 +65,7 @@ export function ReportsPage() {
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       <div className="flex justify-end">
         <button
           type="button"
@@ -103,7 +96,7 @@ export function ReportsPage() {
         <StatCard
           label="Pending leave requests"
           value={String(summary.pendingLeaveRequests)}
-          detail="Awaiting Line Manager review"
+          detail="Waiting for a Line Manager or HR"
           tone={summary.pendingLeaveRequests > 0 ? "warning" : "good"}
           icon={CalendarOff}
           iconTone="amber"
@@ -135,7 +128,7 @@ export function ReportsPage() {
       {siteSafetyRisk ? (
         <SiteSafetyRiskPanel sites={siteSafetyRisk} />
       ) : (
-        <p className="text-sm text-slate-500">Loading site safety risk...</p>
+        <EmptyNote className="text-sm text-slate-500">Loading...</EmptyNote>
       )}
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -175,6 +168,6 @@ export function ReportsPage() {
           )}
         </div>
       </div>
-    </div>
+    </LoadStatus>
   );
 }

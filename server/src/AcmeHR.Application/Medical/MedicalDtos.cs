@@ -19,4 +19,5 @@ public record MedicalExaminationDto(
     FitnessStatus Status,
     string? Restrictions,
     string? Notes,
-    string ExaminedByName);
+    string ExaminedByName,
+    bool IsExpired);

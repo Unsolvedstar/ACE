@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
-import { uploadAttachment } from "../api/attachments";
+import { attachToSaved } from "../api/attachments";
 import { extractErrorMessage } from "../api/client";
 import { getAllMedicalExaminations, getMyMedicalExaminations, recordMedicalExamination } from "../api/medical";
+import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { FitnessStatusBadge } from "../components/FitnessStatusBadge";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
 import { formatDate } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { AttachmentEntityType } from "../types/attachment";
 import { EmployeeRole } from "../types/auth";
 import { FitnessStatus, FitnessStatusLabels, type MedicalExaminationDto } from "../types/medical";
@@ -23,6 +27,7 @@ const initialForm = {
 
 export function MedicalPage() {
   const { session } = useAuth();
+  const { showSuccess } = useToast();
   const isMedical = session?.role === EmployeeRole.Medical;
 
   const [myExaminations, setMyExaminations] = useState<MedicalExaminationDto[]>([]);
@@ -31,21 +36,14 @@ export function MedicalPage() {
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<AttachmentInputHandle>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const requests: Promise<unknown>[] = [getMyMedicalExaminations().then(setMyExaminations)];
-      if (isMedical) requests.push(getAllMedicalExaminations().then(setAllExaminations));
-      await Promise.all(requests);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    }
+  const load = useCallback(async () => {
+    const requests: Promise<unknown>[] = [getMyMedicalExaminations().then(setMyExaminations)];
+    if (isMedical) requests.push(getAllMedicalExaminations().then(setAllExaminations));
+    await Promise.all(requests);
   }, [isMedical]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  const page = useLoad(load);
 
   async function handleSubmit() {
     setError(null);
@@ -53,26 +51,26 @@ export function MedicalPage() {
     try {
       const examination = await recordMedicalExamination({
         ...form,
-        restrictions: form.restrictions || undefined,
+        // The field is only there for that status, but keeps what was typed before another one was chosen.
+        restrictions: (form.status === FitnessStatus.FitWithRestrictions && form.restrictions) || undefined,
         notes: form.notes || undefined,
       });
-      if (attachmentFile) {
-        try {
-          await uploadAttachment(AttachmentEntityType.MedicalExamination, examination.id, attachmentFile);
-        } catch (err) {
-          setError(
-            `The examination was recorded, but the attachment failed to upload: ${extractErrorMessage(err)}. Attach it below.`,
-          );
-          await loadAll();
-          return;
-        }
-      }
+      const problem = await attachToSaved(
+        "The examination was recorded",
+        AttachmentEntityType.MedicalExamination,
+        examination.id,
+        attachmentFile,
+      );
       setForm(initialForm);
       setAttachmentFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      await loadAll();
+      fileInputRef.current?.clear();
+      setError(problem);
+      if (!problem) showSuccess("The examination was recorded.");
+      await page.reload();
+      return true;
     } catch (err) {
       setError(extractErrorMessage(err));
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -164,13 +162,7 @@ export function MedicalPage() {
           </label>
           <label className="flex flex-col gap-1 text-sm text-slate-700 sm:col-span-2">
             Attachment (optional)
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
-            />
+            <AttachmentInput ref={fileInputRef} file={attachmentFile} onSelect={setAttachmentFile} />
           </label>
         </div>
       ),
@@ -178,7 +170,7 @@ export function MedicalPage() {
   ];
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       {isMedical && (
         <>
           <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
@@ -198,41 +190,43 @@ export function MedicalPage() {
               <h3 className="text-sm font-semibold text-slate-900">All examinations</h3>
             </div>
             {allExaminations.length === 0 ? (
-              <p className="px-6 py-8 text-center text-sm text-slate-500">No examinations recorded yet.</p>
+              <EmptyNote>No examinations recorded yet.</EmptyNote>
             ) : (
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="text-xs uppercase tracking-wide text-slate-500">
-                    <th className="px-6 py-2 font-medium">Employee</th>
-                    <th className="px-6 py-2 font-medium">Exam date</th>
-                    <th className="px-6 py-2 font-medium">Next due</th>
-                    <th className="px-6 py-2 font-medium">Status</th>
-                    <th className="px-6 py-2 font-medium">Examined by</th>
-                    <th className="px-6 py-2 font-medium">Attachments</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {allExaminations.map((exam) => (
-                    <tr key={exam.id} className="border-t border-slate-100">
-                      <td className="px-6 py-2 text-slate-700">{exam.employeeName}</td>
-                      <td className="px-6 py-2 text-slate-700">{formatDate(exam.examDate)}</td>
-                      <td className="px-6 py-2 text-slate-700">{formatDate(exam.expiryDate)}</td>
-                      <td className="px-6 py-2">
-                        <FitnessStatusBadge status={exam.status} />
-                      </td>
-                      <td className="px-6 py-2 text-slate-500">{exam.examinedByName}</td>
-                      <td className="px-6 py-2">
-                        <AttachmentsPanel
-                          entityType={AttachmentEntityType.MedicalExamination}
-                          entityId={exam.id}
-                          canUpload
-                          compact
-                        />
-                      </td>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[40rem] text-left text-sm">
+                  <thead>
+                    <tr className="text-xs uppercase tracking-wide text-slate-500">
+                      <th className="px-6 py-2 font-medium">Employee</th>
+                      <th className="px-6 py-2 font-medium">Exam date</th>
+                      <th className="px-6 py-2 font-medium">Next due</th>
+                      <th className="px-6 py-2 font-medium">Status</th>
+                      <th className="px-6 py-2 font-medium">Examined by</th>
+                      <th className="px-6 py-2 font-medium">Attachments</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
+                  </thead>
+                  <tbody>
+                    {allExaminations.map((exam) => (
+                      <tr key={exam.id} className="border-t border-slate-100">
+                        <td className="px-6 py-2 text-slate-700">{exam.employeeName}</td>
+                        <td className="px-6 py-2 text-slate-700">{formatDate(exam.examDate)}</td>
+                        <td className="px-6 py-2 text-slate-700">{formatDate(exam.expiryDate)}</td>
+                        <td className="px-6 py-2">
+                          <FitnessStatusBadge status={exam.status} isExpired={exam.isExpired} />
+                        </td>
+                        <td className="px-6 py-2 text-slate-500">{exam.examinedByName}</td>
+                        <td className="px-6 py-2">
+                          <AttachmentsPanel
+                            entityType={AttachmentEntityType.MedicalExamination}
+                            entityId={exam.id}
+                            canUpload
+                            compact
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             )}
           </div>
         </>
@@ -243,43 +237,45 @@ export function MedicalPage() {
           <h3 className="text-sm font-semibold text-slate-900">My medical record</h3>
         </div>
         {myExaminations.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No examinations on record yet.</p>
+          <EmptyNote>No examinations on record yet.</EmptyNote>
         ) : (
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="text-xs uppercase tracking-wide text-slate-500">
-                <th className="px-6 py-2 font-medium">Exam date</th>
-                <th className="px-6 py-2 font-medium">Next due</th>
-                <th className="px-6 py-2 font-medium">Status</th>
-                <th className="px-6 py-2 font-medium">Restrictions</th>
-                <th className="px-6 py-2 font-medium">Examined by</th>
-                <th className="px-6 py-2 font-medium">Attachments</th>
-              </tr>
-            </thead>
-            <tbody>
-              {myExaminations.map((exam) => (
-                <tr key={exam.id} className="border-t border-slate-100">
-                  <td className="px-6 py-2 text-slate-700">{formatDate(exam.examDate)}</td>
-                  <td className="px-6 py-2 text-slate-700">{formatDate(exam.expiryDate)}</td>
-                  <td className="px-6 py-2">
-                    <FitnessStatusBadge status={exam.status} />
-                  </td>
-                  <td className="px-6 py-2 text-slate-500">{exam.restrictions ?? "—"}</td>
-                  <td className="px-6 py-2 text-slate-500">{exam.examinedByName}</td>
-                  <td className="px-6 py-2">
-                    <AttachmentsPanel
-                      entityType={AttachmentEntityType.MedicalExamination}
-                      entityId={exam.id}
-                      canUpload={isMedical}
-                      compact
-                    />
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[40rem] text-left text-sm">
+              <thead>
+                <tr className="text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-6 py-2 font-medium">Exam date</th>
+                  <th className="px-6 py-2 font-medium">Next due</th>
+                  <th className="px-6 py-2 font-medium">Status</th>
+                  <th className="px-6 py-2 font-medium">Restrictions</th>
+                  <th className="px-6 py-2 font-medium">Examined by</th>
+                  <th className="px-6 py-2 font-medium">Attachments</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {myExaminations.map((exam) => (
+                  <tr key={exam.id} className="border-t border-slate-100">
+                    <td className="px-6 py-2 text-slate-700">{formatDate(exam.examDate)}</td>
+                    <td className="px-6 py-2 text-slate-700">{formatDate(exam.expiryDate)}</td>
+                    <td className="px-6 py-2">
+                      <FitnessStatusBadge status={exam.status} isExpired={exam.isExpired} />
+                    </td>
+                    <td className="px-6 py-2 text-slate-500">{exam.restrictions ?? "—"}</td>
+                    <td className="px-6 py-2 text-slate-500">{exam.examinedByName}</td>
+                    <td className="px-6 py-2">
+                      <AttachmentsPanel
+                        entityType={AttachmentEntityType.MedicalExamination}
+                        entityId={exam.id}
+                        canUpload={isMedical}
+                        compact
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

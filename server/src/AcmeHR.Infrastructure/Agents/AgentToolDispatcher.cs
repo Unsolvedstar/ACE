@@ -3,6 +3,7 @@ using AcmeHR.Application.Agents;
 using AcmeHR.Application.Boards;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -17,12 +18,14 @@ namespace AcmeHR.Infrastructure.Agents;
 /// </summary>
 public class AgentToolDispatcher(IBoardTaskService boardTaskService, ApplicationDbContext dbContext)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+    // Everything is optional, since a model can leave out anything. DescribeAsync says what's missing.
+    private record CreateTaskArgs(string? Title, string? Description, Guid? AssigneeEmployeeId, DateOnly? DueDate);
+    private record UpdateTaskStatusArgs(Guid? TaskId, BoardTaskStatus? Status);
+    private record AssignTaskArgs(Guid? TaskId, Guid? AssigneeEmployeeId);
+    private record SetDeadlineArgs(Guid? TaskId, DateOnly? DueDate);
 
-    private record CreateTaskArgs(string Title, string? Description, Guid? AssigneeEmployeeId, DateOnly? DueDate);
-    private record UpdateTaskStatusArgs(Guid TaskId, BoardTaskStatus Status);
-    private record AssignTaskArgs(Guid TaskId, Guid AssigneeEmployeeId);
-    private record SetDeadlineArgs(Guid TaskId, DateOnly DueDate);
+    /// <summary>The message is meant for the person who is talking to the assistant.</summary>
+    private sealed class UnusableToolCallException(string message) : Exception(message);
 
     public async Task<AgentActionAudit> CreateProposalAsync(
         Guid boardId, Guid? conversationId, Guid requestedByEmployeeId, AiToolCall toolCall,
@@ -37,20 +40,29 @@ public class AgentToolDispatcher(IBoardTaskService boardTaskService, Application
             ArgumentsJson = toolCall.ArgumentsJson,
         };
 
-        if (!Enum.TryParse<AgentToolName>(toolCall.ToolName, out var toolName))
+        try
         {
-            audit.ToolName = AgentToolName.CreateTask;
+            if (!Enum.TryParse<AgentToolName>(toolCall.ToolName, out var toolName) || !Enum.IsDefined(toolName))
+            {
+                throw new UnusableToolCallException("The assistant proposed an action this system doesn't support.");
+            }
+
+            audit.ToolName = toolName;
+            var (summary, taskId) = await DescribeAsync(boardId, toolName, toolCall.ArgumentsJson, cancellationToken);
+            audit.Summary = summary.Shorten(AgentActionAudit.MaxSummaryLength);
+            audit.TargetTaskId = taskId;
+        }
+        catch (Exception ex) when (ex is UnusableToolCallException or JsonException)
+        {
             audit.Status = AgentActionStatus.Failed;
-            audit.Summary = $"Unrecognized action '{toolCall.ToolName}'.";
-            audit.ResultDetail = "The assistant proposed an action this system doesn't support.";
+            audit.Summary = "An action that can't be carried out";
+            audit.ResultDetail = ex is UnusableToolCallException
+                ? ex.Message
+                : "The assistant wasn't clear about what to do. Please try to ask for it in other words.";
             dbContext.AgentActionAudits.Add(audit);
             await dbContext.SaveChangesAsync(cancellationToken);
             return audit;
         }
-
-        audit.ToolName = toolName;
-        audit.Summary = await BuildSummaryAsync(toolName, toolCall.ArgumentsJson, cancellationToken);
-        audit.TargetTaskId = TryGetExistingTaskId(toolName, toolCall.ArgumentsJson);
 
         if (executeImmediately)
         {
@@ -79,7 +91,7 @@ public class AgentToolDispatcher(IBoardTaskService boardTaskService, Application
                     var args = Deserialize<CreateTaskArgs>(audit.ArgumentsJson);
                     var result = await boardTaskService.CreateAsync(
                         audit.BoardId, audit.RequestedByEmployeeId,
-                        new CreateBoardTaskRequest(args.Title, args.Description, args.AssigneeEmployeeId, args.DueDate),
+                        new CreateBoardTaskRequest(args.Title!, args.Description, args.AssigneeEmployeeId, args.DueDate),
                         cancellationToken);
                     if (!result.Succeeded)
                     {
@@ -93,8 +105,8 @@ public class AgentToolDispatcher(IBoardTaskService boardTaskService, Application
                 {
                     var args = Deserialize<UpdateTaskStatusArgs>(audit.ArgumentsJson);
                     var result = await boardTaskService.ChangeStatusAsync(
-                        audit.BoardId, args.TaskId, audit.RequestedByEmployeeId,
-                        new ChangeTaskStatusRequest(args.Status), cancellationToken);
+                        audit.BoardId, args.TaskId!.Value, audit.RequestedByEmployeeId,
+                        new ChangeTaskStatusRequest(args.Status!.Value), cancellationToken);
                     if (!result.Succeeded)
                     {
                         throw new InvalidOperationException(result.Error);
@@ -106,13 +118,13 @@ public class AgentToolDispatcher(IBoardTaskService boardTaskService, Application
                 {
                     var args = Deserialize<AssignTaskArgs>(audit.ArgumentsJson);
                     var current = await boardTaskService.GetByIdAsync(
-                        audit.BoardId, args.TaskId, audit.RequestedByEmployeeId, cancellationToken);
+                        audit.BoardId, args.TaskId!.Value, audit.RequestedByEmployeeId, cancellationToken);
                     if (!current.Succeeded)
                     {
                         throw new InvalidOperationException(current.Error);
                     }
                     var result = await boardTaskService.UpdateAsync(
-                        audit.BoardId, args.TaskId, audit.RequestedByEmployeeId,
+                        audit.BoardId, args.TaskId!.Value, audit.RequestedByEmployeeId,
                         new UpdateBoardTaskRequest(current.Value!.Title, current.Value.Description, args.AssigneeEmployeeId, current.Value.DueDate),
                         cancellationToken);
                     if (!result.Succeeded)
@@ -126,13 +138,13 @@ public class AgentToolDispatcher(IBoardTaskService boardTaskService, Application
                 {
                     var args = Deserialize<SetDeadlineArgs>(audit.ArgumentsJson);
                     var current = await boardTaskService.GetByIdAsync(
-                        audit.BoardId, args.TaskId, audit.RequestedByEmployeeId, cancellationToken);
+                        audit.BoardId, args.TaskId!.Value, audit.RequestedByEmployeeId, cancellationToken);
                     if (!current.Succeeded)
                     {
                         throw new InvalidOperationException(current.Error);
                     }
                     var result = await boardTaskService.UpdateAsync(
-                        audit.BoardId, args.TaskId, audit.RequestedByEmployeeId,
+                        audit.BoardId, args.TaskId!.Value, audit.RequestedByEmployeeId,
                         new UpdateBoardTaskRequest(current.Value!.Title, current.Value.Description, current.Value.AssigneeEmployeeId, args.DueDate),
                         cancellationToken);
                     if (!result.Succeeded)
@@ -149,68 +161,73 @@ public class AgentToolDispatcher(IBoardTaskService boardTaskService, Application
         }
         catch (Exception ex)
         {
+            dbContext.DiscardUnsavedChanges();
             audit.Status = AgentActionStatus.Failed;
-            audit.ResultDetail = ex.Message;
+            audit.ResultDetail = ex.Message.Shorten(AgentActionAudit.MaxResultDetailLength);
         }
     }
 
-    private async Task<string> BuildSummaryAsync(AgentToolName toolName, string argumentsJson, CancellationToken cancellationToken)
+    private async Task<(string Summary, Guid? TaskId)> DescribeAsync(
+        Guid boardId, AgentToolName toolName, string argumentsJson, CancellationToken cancellationToken)
     {
         switch (toolName)
         {
             case AgentToolName.CreateTask:
             {
                 var args = Deserialize<CreateTaskArgs>(argumentsJson);
-                var assigneeText = args.AssigneeEmployeeId is { } assigneeId
-                    ? $" assigned to {await GetEmployeeNameAsync(assigneeId, cancellationToken)}"
+                if (string.IsNullOrWhiteSpace(args.Title))
+                {
+                    throw new UnusableToolCallException("The assistant didn't say what the new task is called.");
+                }
+
+                var assigneeText = args.AssigneeEmployeeId is not null
+                    ? $" assigned to {await GetMemberNameAsync(boardId, args.AssigneeEmployeeId, cancellationToken)}"
                     : string.Empty;
                 var dueText = args.DueDate is { } due ? $", due {due:d MMM yyyy}" : string.Empty;
-                return $"Create task \"{args.Title}\"{assigneeText}{dueText}";
+                return ($"Create task \"{args.Title}\"{assigneeText}{dueText}", null);
             }
             case AgentToolName.UpdateTaskStatus:
             {
                 var args = Deserialize<UpdateTaskStatusArgs>(argumentsJson);
-                var title = await GetTaskTitleAsync(args.TaskId, cancellationToken);
-                return $"Move \"{title}\" to {args.Status}";
+                var title = await GetTaskTitleAsync(boardId, args.TaskId, cancellationToken);
+                var status = args.Status ?? throw new UnusableToolCallException("The assistant didn't say where to move the task.");
+                return ($"Move \"{title}\" to {status.ToWords()}", args.TaskId);
             }
             case AgentToolName.AssignTask:
             {
                 var args = Deserialize<AssignTaskArgs>(argumentsJson);
-                var title = await GetTaskTitleAsync(args.TaskId, cancellationToken);
-                var name = await GetEmployeeNameAsync(args.AssigneeEmployeeId, cancellationToken);
-                return $"Assign \"{title}\" to {name}";
-            }
-            case AgentToolName.SetDeadline:
-            {
-                var args = Deserialize<SetDeadlineArgs>(argumentsJson);
-                var title = await GetTaskTitleAsync(args.TaskId, cancellationToken);
-                return $"Set deadline for \"{title}\" to {args.DueDate:d MMM yyyy}";
+                var title = await GetTaskTitleAsync(boardId, args.TaskId, cancellationToken);
+                var name = await GetMemberNameAsync(boardId, args.AssigneeEmployeeId, cancellationToken);
+                return ($"Assign \"{title}\" to {name}", args.TaskId);
             }
             default:
-                return "Unrecognized action.";
+            {
+                var args = Deserialize<SetDeadlineArgs>(argumentsJson);
+                var title = await GetTaskTitleAsync(boardId, args.TaskId, cancellationToken);
+                var dueDate = args.DueDate ?? throw new UnusableToolCallException("The assistant didn't say what the new deadline is.");
+                return ($"Set deadline for \"{title}\" to {dueDate:d MMM yyyy}", args.TaskId);
+            }
         }
     }
 
-    private static Guid? TryGetExistingTaskId(AgentToolName toolName, string argumentsJson) => toolName switch
+    // A model can also make up an id. Only what's on this board counts.
+    private async Task<string> GetMemberNameAsync(Guid boardId, Guid? employeeId, CancellationToken cancellationToken)
     {
-        AgentToolName.UpdateTaskStatus => Deserialize<UpdateTaskStatusArgs>(argumentsJson).TaskId,
-        AgentToolName.AssignTask => Deserialize<AssignTaskArgs>(argumentsJson).TaskId,
-        AgentToolName.SetDeadline => Deserialize<SetDeadlineArgs>(argumentsJson).TaskId,
-        _ => null,
-    };
+        var member = await dbContext.BoardMembers
+            .Include(m => m.Employee)
+            .FirstOrDefaultAsync(m => m.BoardId == boardId && m.EmployeeId == employeeId, cancellationToken);
 
-    private async Task<string> GetEmployeeNameAsync(Guid employeeId, CancellationToken cancellationToken)
-    {
-        var employee = await dbContext.Employees.FindAsync([employeeId], cancellationToken);
-        return employee?.FullName ?? "Unknown employee";
+        return member?.Employee?.FullName
+            ?? throw new UnusableToolCallException("The assistant didn't name anyone who is a member of this board.");
     }
 
-    private async Task<string> GetTaskTitleAsync(Guid taskId, CancellationToken cancellationToken)
-    {
-        var task = await dbContext.BoardTasks.FindAsync([taskId], cancellationToken);
-        return task?.Title ?? "Unknown task";
-    }
+    private async Task<string> GetTaskTitleAsync(Guid boardId, Guid? taskId, CancellationToken cancellationToken) =>
+        await dbContext.BoardTasks
+            .Where(t => t.Id == taskId && t.BoardId == boardId)
+            .Select(t => t.Title)
+            .FirstOrDefaultAsync(cancellationToken)
+        ?? throw new UnusableToolCallException("The assistant didn't name a task that is on this board.");
 
     private static T Deserialize<T>(string json) =>
-        JsonSerializer.Deserialize<T>(json, JsonOptions) ?? throw new InvalidOperationException("Malformed tool call arguments.");
+        JsonSerializer.Deserialize<T>(json, ModelJson.Options) ?? throw new JsonException();
 }

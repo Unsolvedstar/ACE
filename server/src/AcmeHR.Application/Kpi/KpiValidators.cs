@@ -76,3 +76,11 @@ public class SetItemFlagsRequestValidator : AbstractValidator<SetItemFlagsReques
         RuleForEach(x => x.Items).ChildRules(item => item.RuleFor(x => x.ItemId).NotEmpty());
     }
 }
+
+public class SignKpiAppraisalRequestValidator : AbstractValidator<SignKpiAppraisalRequest>
+{
+    public SignKpiAppraisalRequestValidator()
+    {
+        RuleFor(x => x.SignaturePngBase64).MaximumLength(2_000_000);
+    }
+}

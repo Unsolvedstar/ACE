@@ -20,5 +20,9 @@ public class IncidentReport
 
     public Guid? ReviewerId { get; set; }
     public DateTime? ReviewedAtUtc { get; set; }
+
+    // The most recent notes anyone wrote. The full story, step by step, is in ReviewSteps.
     public string? ReviewNotes { get; set; }
+
+    public List<IncidentReviewStep> ReviewSteps { get; set; } = [];
 }

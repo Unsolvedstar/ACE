@@ -27,6 +27,14 @@ services:
       Jwt__Issuer: AcmeHR
       Jwt__Audience: AcmeHR.Client
       Jwt__ExpiryMinutes: "60"
+      # Only used if the assistant is set to Ollama. It runs on this computer, and "localhost" inside the
+      # container is the container itself.
+      AiProvider__BaseUrl: "http://host.docker.internal:11434"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # Uploaded files. Inside the container they would be gone after the next `docker compose up --build`.
+    volumes:
+      - uploads:/app/App_Data/uploads
     ports:
       - "5167:8080"
     depends_on:
@@ -43,3 +51,4 @@ services:
 
 volumes:
   postgres_data:
+  uploads:

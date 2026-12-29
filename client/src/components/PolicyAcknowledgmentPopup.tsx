@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getSignature } from "../api/account";
 import { extractErrorMessage } from "../api/client";
-import { acknowledgePolicy, getPolicies } from "../api/policies";
+import { acknowledgePolicy, getPolicies, POLICY_ACKNOWLEDGED_EVENT } from "../api/policies";
 import { formatDateTime } from "../lib/format";
+import { AttachmentsPanel } from "./AttachmentsPanel";
 import { SignaturePad, type SignaturePadHandle } from "./SignaturePad";
+import { AttachmentEntityType } from "../types/attachment";
 import type { PolicyDto } from "../types/policy";
 
 const POLL_INTERVAL_MS = 60_000;
@@ -38,7 +40,11 @@ export function PolicyAcknowledgmentPopup() {
   useEffect(() => {
     refresh();
     const interval = setInterval(refresh, POLL_INTERVAL_MS);
-    return () => clearInterval(interval);
+    window.addEventListener(POLICY_ACKNOWLEDGED_EVENT, refresh);
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener(POLICY_ACKNOWLEDGED_EVENT, refresh);
+    };
   }, [refresh]);
 
   useEffect(() => {
@@ -108,7 +114,7 @@ export function PolicyAcknowledgmentPopup() {
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-ink-950/60 px-4">
-      <div className="w-full max-w-lg rounded-lg bg-white p-6 shadow-2xl">
+      <div className="max-h-[calc(100dvh-2rem)] w-full max-w-lg overflow-y-auto rounded-lg bg-white p-6 shadow-2xl">
         <p className="text-xs font-semibold uppercase tracking-wide text-gold-600">New policy</p>
         <h3 className="mt-1 text-lg font-semibold text-slate-900">{current.title}</h3>
         <p className="mt-1 text-xs text-slate-500">
@@ -117,6 +123,13 @@ export function PolicyAcknowledgmentPopup() {
         <p className="mt-4 max-h-64 overflow-y-auto whitespace-pre-wrap text-sm text-slate-600">
           {current.content}
         </p>
+        {/* Acknowledging the policy signs these as well. */}
+        <AttachmentsPanel
+          key={current.id}
+          entityType={AttachmentEntityType.Policy}
+          entityId={current.id}
+          canUpload={false}
+        />
         {queue.length > 1 && (
           <p className="mt-3 text-xs text-slate-400">{queue.length - 1} more polic{queue.length - 1 === 1 ? "y" : "ies"} waiting after this one.</p>
         )}

@@ -19,9 +19,11 @@ public class KpiAppraisalConfiguration : IEntityTypeConfiguration<KpiAppraisal>
         builder.Property(a => a.InductionNumber)
             .HasMaxLength(50);
 
+        // A decision only counts if nobody else has made one in the meantime.
         builder.Property(a => a.Status)
             .HasConversion<string>()
-            .HasMaxLength(40);
+            .HasMaxLength(40)
+            .IsConcurrencyToken();
 
         builder.HasOne(a => a.Employee)
             .WithMany()

@@ -7,6 +7,7 @@ using AcmeHR.Application.Workflows;
 using AcmeHR.Infrastructure;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
@@ -27,7 +28,9 @@ builder.Host.UseSerilog((context, services, configuration) => configuration
     .Enrich.FromLogContext());
 
 // Add services to the container.
-builder.Services.AddControllers(options => options.Filters.Add<ValidationFilter>());
+builder.Services.AddControllers(options => options.Filters.Add<ValidationFilter>())
+    .ConfigureApiBehaviorOptions(options => options.InvalidModelStateResponseFactory = UnreadableRequest.ToResponse)
+    .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new UtcDateTimeConverter()));
 builder.Services.AddValidatorsFromAssemblyContaining<RegisterRequest>();
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddSignalR();
@@ -46,20 +49,33 @@ builder.Services.AddCors(options =>
         .AllowCredentials());
 });
 
+// Behind nginx or the load balancer of a hosting company, every request seems to come from there. They pass on who
+// it's really from, and whether that was over HTTPS. This is only believed if it comes from inside a private
+// network, because anyone else could claim whatever they like.
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = null; // There can be more than one of them in a row.
+    foreach (var privateNetwork in new[] { "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7" })
+    {
+        options.KnownNetworks.Add(Microsoft.AspNetCore.HttpOverrides.IPNetwork.Parse(privateNetwork));
+    }
+});
+
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    // Partitioned per client IP so one caller exhausting the limit can't lock everyone
-    // else out of auth endpoints (AddFixedWindowLimiter alone would share a single global bucket).
-    options.AddPolicy("auth", httpContext => RateLimitPartition.GetFixedWindowLimiter(
-        partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        factory: _ => new FixedWindowRateLimiterOptions
-        {
-            PermitLimit = 10,
-            Window = TimeSpan.FromMinutes(1),
-            QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
-            QueueLimit = 0,
-        }));
+    // A whole site often shares one address, and signs in at the start of a shift, so this can't be very low.
+    // Guessing the password of one account is stopped sooner than this, by its lockout.
+    options.AddPolicy("auth", httpContext => LimitPerMinute(httpContext, 60));
+    // This one sends emails.
+    options.AddPolicy("forgot-password", httpContext => LimitPerMinute(httpContext, 10));
+
+    // Per address, so that one caller who reaches the limit doesn't lock everyone else out.
+    static RateLimitPartition<string> LimitPerMinute(HttpContext httpContext, int requests) =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            factory: _ => new FixedWindowRateLimiterOptions { PermitLimit = requests, Window = TimeSpan.FromMinutes(1) });
 });
 
 builder.Services.AddExceptionHandler<GlobalExceptionHandler>();
@@ -76,6 +92,7 @@ builder.Services.AddSwaggerGen();
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
+app.UseForwardedHeaders();
 app.UseExceptionHandler();
 app.UseSerilogRequestLogging();
 

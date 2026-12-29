@@ -50,7 +50,8 @@ public record CreateBoardTaskRequest(
     string Title,
     string? Description,
     Guid? AssigneeEmployeeId,
-    DateOnly? DueDate);
+    DateOnly? DueDate,
+    BoardTaskStatus Status = BoardTaskStatus.Todo);
 
 public record UpdateBoardTaskRequest(
     string Title,

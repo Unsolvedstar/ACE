@@ -18,7 +18,7 @@ public class AttachmentConfiguration : IEntityTypeConfiguration<Attachment>
 
         builder.Property(a => a.FileName)
             .IsRequired()
-            .HasMaxLength(255);
+            .HasMaxLength(Attachment.MaxFileNameLength);
 
         builder.Property(a => a.StoredFileName)
             .IsRequired()

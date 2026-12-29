@@ -8,10 +8,9 @@ interface KpiSignOffPanelProps {
   appraisal: KpiAppraisalSummaryDto;
   hasSavedSignature: boolean;
   onSigned: () => void;
-  onError: (message: string) => void;
 }
 
-export function KpiSignOffPanel({ appraisal, hasSavedSignature, onSigned, onError }: KpiSignOffPanelProps) {
+export function KpiSignOffPanel({ appraisal, hasSavedSignature, onSigned }: KpiSignOffPanelProps) {
   const [isSigning, setIsSigning] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
   const signaturePadRef = useRef<SignaturePadHandle>(null);
@@ -29,9 +28,7 @@ export function KpiSignOffPanel({ appraisal, hasSavedSignature, onSigned, onErro
       }
       onSigned();
     } catch (err) {
-      const message = extractErrorMessage(err);
-      setLocalError(message);
-      onError(message);
+      setLocalError(extractErrorMessage(err));
     } finally {
       setIsSigning(false);
     }

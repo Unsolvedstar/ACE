@@ -2,6 +2,9 @@ namespace AcmeHR.Domain.Entities;
 
 public class Notification
 {
+    public const int MaxMessageLength = 500;
+    public const int MaxLinkLength = 200;
+
     public Guid Id { get; set; }
 
     public Guid RecipientEmployeeId { get; set; }

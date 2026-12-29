@@ -1,11 +1,10 @@
+using AcmeHR.Application.Attachments;
 using AcmeHR.Application.Policies;
 using AcmeHR.Domain.Enums;
-using AcmeHR.Infrastructure.Attachments;
 using AcmeHR.Infrastructure.Documents;
 using AcmeHR.Infrastructure.Notifications;
 using AcmeHR.Infrastructure.Persistence;
 using AcmeHR.Infrastructure.Policies;
-using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace AcmeHR.Infrastructure.Tests.Policies;
@@ -16,10 +15,10 @@ public class PolicyServiceTests
     private const string SamplePngBase64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-    private static PolicyService CreateService(ApplicationDbContext dbContext) => new(
+    private static PolicyService CreateService(ApplicationDbContext dbContext, IFileStorage? files = null) => new(
         dbContext,
         new NotificationService(dbContext),
-        new AttachmentService(dbContext, new LocalFileStorage(Options.Create(new FileStorageSettings()))),
+        TestServices.Attachments(dbContext, files),
         new DocumentSigningService());
 
     [Fact]
@@ -88,5 +87,43 @@ public class PolicyServiceTests
 
         Assert.False(result.Succeeded);
         Assert.Equal("Please sign to acknowledge this policy.", result.Error);
+    }
+
+    [Fact]
+    public async Task DownloadSigned_OfAFileThatCannotBeSigned_SaysSoAndPointsToTheFileItself()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var storage = new InMemoryFileStorage();
+        var service = CreateService(dbContext, storage);
+        var policy = (await service.CreateAsync(hr.Id, new CreatePolicyRequest("Site Safety Rules", "Wear PPE at all times."))).Value!;
+        var file = (await TestServices.Attachments(dbContext, storage).UploadAsync(
+            AttachmentEntityType.Policy, policy.Id, hr.Id, new UploadAttachmentRequest("rules.pdf", "application/pdf", [1, 2, 3]))).Value!;
+        await service.AcknowledgeAsync(policy.Id, employee.Id, new AcknowledgePolicyRequest(SamplePngBase64));
+
+        var result = await service.DownloadSignedAttachmentAsync(policy.Id, employee.Id, file.Id, employee.Id);
+
+        Assert.StartsWith("The signature can't be added to this file", result.Error);
+    }
+
+    [Fact]
+    public async Task DownloadSigned_NamesTheCopyAfterTheFileAndWhoSignedIt()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var hr = dbContext.AddEmployee(EmployeeRole.HR);
+        var employee = dbContext.AddEmployee(EmployeeRole.Employee);
+        var storage = new InMemoryFileStorage();
+        var service = CreateService(dbContext, storage);
+        var policy = (await service.CreateAsync(hr.Id, new CreatePolicyRequest("Site Safety Rules", "Wear PPE at all times."))).Value!;
+        var file = (await TestServices.Attachments(dbContext, storage).UploadAsync(
+            AttachmentEntityType.Policy, policy.Id, hr.Id,
+            new UploadAttachmentRequest("rules.png", "image/png", Convert.FromBase64String(SamplePngBase64)))).Value!;
+        await service.AcknowledgeAsync(policy.Id, employee.Id, new AcknowledgePolicyRequest(SamplePngBase64));
+
+        var signed = (await service.DownloadSignedAttachmentAsync(policy.Id, employee.Id, file.Id, employee.Id)).Value!;
+
+        Assert.Equal("rules-signed-Test Employee.pdf", signed.FileName);
+        Assert.Equal("application/pdf", signed.ContentType);
     }
 }

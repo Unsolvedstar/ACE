@@ -14,10 +14,10 @@ public class NotificationConfiguration : IEntityTypeConfiguration<Notification>
 
         builder.Property(n => n.Message)
             .IsRequired()
-            .HasMaxLength(500);
+            .HasMaxLength(Notification.MaxMessageLength);
 
         builder.Property(n => n.Link)
-            .HasMaxLength(200);
+            .HasMaxLength(Notification.MaxLinkLength);
 
         builder.HasOne(n => n.RecipientEmployee)
             .WithMany()

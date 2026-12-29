@@ -6,9 +6,10 @@ namespace AcmeHR.Api.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-[EnableRateLimiting("auth")]
-public class AuthController(IAuthService authService, IHostEnvironment environment) : ControllerBase
+public class AuthController(
+    IAuthService authService, IPasswordResetMailer passwordResetMailer, IHostEnvironment environment) : ControllerBase
 {
+    [EnableRateLimiting("auth")]
     [HttpPost("register")]
     public async Task<IActionResult> Register(RegisterRequest request, CancellationToken cancellationToken)
     {
@@ -16,6 +17,7 @@ public class AuthController(IAuthService authService, IHostEnvironment environme
         return result.Succeeded ? Ok(result.Value) : BadRequest(new { errors = result.Errors });
     }
 
+    [EnableRateLimiting("auth")]
     [HttpPost("login")]
     public async Task<IActionResult> Login(LoginRequest request, CancellationToken cancellationToken)
     {
@@ -23,15 +25,22 @@ public class AuthController(IAuthService authService, IHostEnvironment environme
         return result.Succeeded ? Ok(result.Value) : Unauthorized(new { errors = result.Errors });
     }
 
+    [EnableRateLimiting("forgot-password")]
     [HttpPost("forgot-password")]
     public async Task<IActionResult> ForgotPassword(ForgotPasswordRequest request, CancellationToken cancellationToken)
     {
         var token = await authService.RequestPasswordResetAsync(request.Email, cancellationToken);
 
-        // Always respond the same way regardless of whether the email exists, to avoid leaking
-        // account existence. No email provider is wired up yet, so in Development the token is
-        // returned directly instead of being emailed — a real deployment must swap this for an
-        // email/SMTP integration that sends the token as a link and never returns it in the response.
+        // The answer never says whether there is an account with this address.
+        if (passwordResetMailer.CanSend)
+        {
+            return Ok(new
+            {
+                message = "If there is an account with this email address, a link to choose a new password is on its way. "
+                    + "It works for one day. Please check your spam folder too.",
+            });
+        }
+
         if (environment.IsDevelopment())
         {
             return Ok(new
@@ -41,9 +50,13 @@ public class AuthController(IAuthService authService, IHostEnvironment environme
             });
         }
 
-        return Ok(new { message = "If that email exists, a reset token has been generated." });
+        return Ok(new
+        {
+            message = "This system can't send emails yet, so a password can't be reset here. Please ask your administrator for help.",
+        });
     }
 
+    [EnableRateLimiting("auth")]
     [HttpPost("reset-password")]
     public async Task<IActionResult> ResetPassword(ResetPasswordRequest request, CancellationToken cancellationToken)
     {

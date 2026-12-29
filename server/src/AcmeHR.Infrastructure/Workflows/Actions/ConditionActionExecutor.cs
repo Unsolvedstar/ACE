@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using AcmeHR.Application.Common;
 using AcmeHR.Application.Workflows;
@@ -33,7 +34,7 @@ internal static class ConditionActionExecutor
                 break;
             case "greaterThan":
             case "lessThan":
-                if (actual is null || !double.TryParse(actual, out var actualNum) || !double.TryParse(expected, out var expectedNum))
+                if (!TryReadNumber(actual, out var actualNum) || !TryReadNumber(expected, out var expectedNum))
                 {
                     return Result<string>.Failure($"Field \"{field}\" is missing or not numeric for a \"{op}\" comparison.");
                 }
@@ -45,4 +46,8 @@ internal static class ConditionActionExecutor
 
         return Result<string>.Success(JsonSerializer.Serialize(new { result = matched }));
     }
+
+    // Always with a decimal point. By default it would depend on the language of the server.
+    private static bool TryReadNumber(string? text, out double number) =>
+        double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out number);
 }

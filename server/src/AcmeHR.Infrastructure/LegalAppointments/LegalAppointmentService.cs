@@ -3,6 +3,7 @@ using AcmeHR.Application.LegalAppointments;
 using AcmeHR.Application.Notifications;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -65,17 +66,35 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
         return entities.Select(p => ToDto(p, p.Employee!.FullName)).ToList();
     }
 
+    // Includes appointments that have run out, marked Expired and listed first, so a lapse shows up
+    // here instead of the appointment just disappearing. An expired one drops off once it has been
+    // renewed (same person, type and scope) or revoked.
     public async Task<IReadOnlyList<LegalAppointmentDto>> GetActiveAppointmentsAsync(
         CancellationToken cancellationToken = default)
     {
-        var entities = await dbContext.LegalAppointments
+        var approved = await dbContext.LegalAppointments
             .Include(p => p.Employee)
             .Where(p => p.Status == LegalAppointmentStatus.Active)
             .OrderBy(p => p.ValidFrom)
             .ToListAsync(cancellationToken);
 
-        return entities.Select(p => ToDto(p, p.Employee!.FullName)).ToList();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        bool IsExpired(LegalAppointment p) => p.StatusOn(today) == LegalAppointmentStatus.Expired;
+
+        return approved
+            .Where(p => !IsExpired(p) || !approved.Any(other => IsRenewalOf(other, p)))
+            .OrderByDescending(IsExpired)
+            .Select(p => ToDto(p, p.Employee!.FullName))
+            .ToList();
     }
+
+    // The scope has to match too: someone can hold several appointments of one type (competent person
+    // for excavation and for explosives), and one being current says nothing about the other.
+    private static bool IsRenewalOf(LegalAppointment candidate, LegalAppointment expired) =>
+        candidate.EmployeeId == expired.EmployeeId
+        && candidate.AppointmentType == expired.AppointmentType
+        && candidate.ValidTo > expired.ValidTo
+        && string.Equals(candidate.Description.Trim(), expired.Description.Trim(), StringComparison.OrdinalIgnoreCase);
 
     public async Task<Result<LegalAppointmentDto>> ReviewAsync(
         Guid appointmentId, Guid reviewerId, ReviewLegalAppointmentRequest review, CancellationToken cancellationToken = default)
@@ -94,6 +113,11 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
             return Result<LegalAppointmentDto>.Failure("This appointment has already been reviewed.");
         }
 
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<LegalAppointmentDto>.Failure("You cannot review your own legal appointment.");
+        }
+
         entity.ReviewerId = reviewerId;
         entity.ReviewedAtUtc = DateTime.UtcNow;
         entity.Status = review.Approve ? LegalAppointmentStatus.Active : LegalAppointmentStatus.Rejected;
@@ -104,8 +128,8 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
         await notificationService.CreateAsync(
             entity.EmployeeId,
             review.Approve
-                ? $"Your {entity.AppointmentType} appointment was approved."
-                : $"Your {entity.AppointmentType} appointment was rejected.",
+                ? $"Your {entity.AppointmentType.ToWords()} appointment was approved."
+                : $"Your {entity.AppointmentType.ToWords()} appointment was rejected.",
             "/legal-appointments",
             cancellationToken);
 
@@ -137,7 +161,7 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
 
         await notificationService.CreateAsync(
             entity.EmployeeId,
-            $"Your {entity.AppointmentType} appointment has been revoked.",
+            $"Your {entity.AppointmentType.ToWords()} appointment has been revoked.",
             "/legal-appointments",
             cancellationToken);
 
@@ -153,7 +177,7 @@ public class LegalAppointmentService(ApplicationDbContext dbContext, INotificati
         entity.Description,
         entity.ValidFrom,
         entity.ValidTo,
-        entity.Status,
+        entity.StatusOn(DateOnly.FromDateTime(DateTime.UtcNow)),
         entity.CreatedAtUtc,
         entity.ReviewedAtUtc,
         entity.RejectionReason,

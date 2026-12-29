@@ -7,6 +7,7 @@ using AcmeHR.Application.Workflows;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Agents;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using AcmeHR.Infrastructure.Workflows.Actions;
 using Microsoft.EntityFrameworkCore;
@@ -60,6 +61,7 @@ public class WorkflowRunExecutor(
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogError(ex, "Workflow run {RunId} failed unexpectedly.", runId);
+            dbContext.DiscardUnsavedChanges();
             await FailRunAsync(run, "Unexpected error executing workflow.", cancellationToken);
         }
     }
@@ -97,6 +99,7 @@ public class WorkflowRunExecutor(
         var visited = new HashSet<string> { triggerNodes[0].Id };
         var queue = new Queue<string>(outgoingEdges.GetValueOrDefault(triggerNodes[0].Id, [])
             .Select(e => e.Target));
+        var branchesNotTaken = new List<string>();
 
         while (queue.Count > 0)
         {
@@ -135,7 +138,7 @@ public class WorkflowRunExecutor(
                     }
                     else
                     {
-                        await MarkBranchSkippedAsync(run.Id, edge.Target, nodesById, outgoingEdges, visited, state, cancellationToken);
+                        branchesNotTaken.Add(edge.Target);
                     }
                 }
             }
@@ -147,6 +150,9 @@ public class WorkflowRunExecutor(
                 }
             }
         }
+
+        // Only known now: a step that both branches of a condition lead to runs, whichever one is taken.
+        await MarkSkippedAsync(run.Id, branchesNotTaken, nodesById, outgoingEdges, visited, state, cancellationToken);
 
         run.Status = state.AnyFailure ? WorkflowRunStatus.Failed : WorkflowRunStatus.Succeeded;
         run.ErrorMessage = state.AnyFailure ? "One or more steps failed - see step details." : null;
@@ -162,7 +168,8 @@ public class WorkflowRunExecutor(
         {
             return node.Type switch
             {
-                "notification" => await NotificationActionExecutor.ExecuteAsync(node, notificationService, cancellationToken),
+                "notification" => await NotificationActionExecutor.ExecuteAsync(
+                    node, run.Workflow!.OwnerEmployeeId, dbContext, notificationService, cancellationToken),
                 "webhook" => await WebhookActionExecutor.ExecuteAsync(node, webhookSender, cancellationToken),
                 "boardTask" => await BoardTaskActionExecutor.ExecuteAsync(
                     node, run.Workflow!.OwnerEmployeeId, boardTaskService, cancellationToken),
@@ -177,6 +184,7 @@ public class WorkflowRunExecutor(
         {
             // Belt-and-suspenders: every action executor above already catches its own failures
             // and returns a Result, but a bug in one shouldn't be able to abort the whole run.
+            dbContext.DiscardUnsavedChanges();
             return Result<string>.Failure($"Node execution failed: {ex.Message}");
         }
     }
@@ -214,22 +222,21 @@ public class WorkflowRunExecutor(
         else
         {
             step.Status = WorkflowStepStatus.Failed;
-            step.ErrorMessage = actionResult.Error;
+            step.ErrorMessage = actionResult.Error!.Shorten(WorkflowRunStep.MaxErrorMessageLength);
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);
         await notifier.NotifyStepUpdatedAsync(run.Id, step.Id, step.NodeId, step.Status.ToString(), cancellationToken);
     }
 
-    // Walks the untaken side of a condition branch, recording each node as Skipped (rather than
-    // leaving it silently absent from the run) without executing it.
-    private async Task MarkBranchSkippedAsync(
-        Guid runId, string startNodeId, Dictionary<string, WorkflowNodeDto> nodesById,
+    // Walks the untaken sides of all condition branches, recording each node that hasn't run as Skipped
+    // (rather than leaving it silently absent from the run).
+    private async Task MarkSkippedAsync(
+        Guid runId, IEnumerable<string> startNodeIds, Dictionary<string, WorkflowNodeDto> nodesById,
         Dictionary<string, List<WorkflowEdgeDto>> outgoingEdges, HashSet<string> visited, WalkState state,
         CancellationToken cancellationToken)
     {
-        var queue = new Queue<string>();
-        queue.Enqueue(startNodeId);
+        var queue = new Queue<string>(startNodeIds);
 
         while (queue.Count > 0)
         {

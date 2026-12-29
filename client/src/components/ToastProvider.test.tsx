@@ -64,6 +64,23 @@ describe("ToastProvider", () => {
     expect(screen.queryByText("Saved successfully.")).not.toBeInTheDocument();
   });
 
+  it("works where the page isn't opened over https, and shows the same message only once", async () => {
+    // Browsers only have this function on a secure page.
+    vi.stubGlobal("crypto", { ...crypto, randomUUID: undefined });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(
+      <ToastProvider>
+        <ToastTrigger />
+      </ToastProvider>,
+    );
+
+    await user.click(screen.getByText("Trigger error"));
+    await user.click(screen.getByText("Trigger error"));
+
+    expect(screen.getAllByText("Something went wrong.")).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
+
   it("auto-dismisses a toast after its duration elapses", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
     render(

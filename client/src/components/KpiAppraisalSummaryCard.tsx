@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { KpiAvatar } from "./KpiAvatar";
 import { KpiProgressRing } from "./KpiProgressRing";
 import { KpiStatusBadge } from "./KpiStatusBadge";
+import { useToast } from "./ToastProvider";
 import { downloadKpiAppraisalPdf } from "../api/kpi";
 import { extractErrorMessage } from "../api/client";
 import { formatDateTime } from "../lib/format";
@@ -44,18 +45,19 @@ function CategoryBar({ name, scorePercent }: { name: string; scorePercent: numbe
 
 interface KpiAppraisalSummaryCardProps {
   appraisal: KpiAppraisalSummaryDto;
-  onError?: (message: string) => void;
   actions?: ReactNode;
   /** Full-width content rendered below the category bars (e.g. a sign-off panel). */
   footer?: ReactNode;
 }
 
-export function KpiAppraisalSummaryCard({ appraisal, onError, actions, footer }: KpiAppraisalSummaryCardProps) {
+export function KpiAppraisalSummaryCard({ appraisal, actions, footer }: KpiAppraisalSummaryCardProps) {
+  const { showError } = useToast();
+
   async function handleDownload() {
     try {
       await downloadKpiAppraisalPdf(appraisal.id, `kpi-appraisal-${appraisal.employeeName}-${appraisal.periodLabel}.pdf`);
     } catch (err) {
-      onError?.(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     }
   }
 

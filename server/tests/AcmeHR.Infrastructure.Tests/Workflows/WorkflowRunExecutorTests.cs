@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using AcmeHR.Application.Agents;
 using AcmeHR.Application.Boards;
@@ -279,6 +280,265 @@ public class WorkflowRunExecutorTests
         Assert.Empty(dbContext.BoardTasks.Where(t => t.BoardId == board.Id));
     }
 
+    // "If this, do A, otherwise B. Then do C." C used to be skipped every time.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Execute_StepThatBothBranchesLeadTo_RunsOnce(bool conditionIsMet)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var graphJson = BuildConditionGraphJson(owner.Id, matchingValue: conditionIsMet ? owner.Id.ToString() : "nobody")
+            .Replace("""],"edges":[""", """
+                ,{"id":"after","type":"notification","position":{"x":0,"y":300},"data":{"recipientEmployeeId":"__OWNER_ID__","message":"Afterwards"}}
+                ],"edges":[
+                {"id":"e4","source":"notify-true","target":"after"},
+                {"id":"e5","source":"notify-false","target":"after"},
+                """.Replace("__OWNER_ID__", owner.Id.ToString()));
+        var run = await SeedWorkflowAndRunAsync(dbContext, owner.Id, graphJson);
+
+        await CreateExecutor(dbContext).ExecuteAsync(run.Id, CancellationToken.None);
+
+        var reloaded = await ReloadRunAsync(dbContext, run.Id);
+        Assert.Equal(WorkflowRunStatus.Succeeded, reloaded.Status);
+        Assert.Equal(WorkflowStepStatus.Succeeded, reloaded.Steps.Single(s => s.NodeId == "after").Status);
+        Assert.Equal(
+            WorkflowStepStatus.Skipped, reloaded.Steps.Single(s => s.NodeId == (conditionIsMet ? "notify-false" : "notify-true")).Status);
+        Assert.Equal(["Afterwards", conditionIsMet ? "True branch" : "False branch"], dbContext.Notifications.Select(n => n.Message).Order());
+    }
+
+    // Every employee can make workflows, and without a name this would look like it came from the system.
+    [Fact]
+    public async Task Execute_NotificationToSomeoneElse_SaysWhoItIsFrom()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.Employee);
+        var colleague = dbContext.AddEmployee(EmployeeRole.HR);
+
+        await RunNotificationAsync(dbContext, owner.Id, colleague.Id, "Your salary has changed");
+        await RunNotificationAsync(dbContext, owner.Id, owner.Id, "Water the plants");
+
+        Assert.Equal("Test Employee: Your salary has changed", dbContext.Notifications.Single(n => n.RecipientEmployeeId == colleague.Id).Message);
+        Assert.Equal("Water the plants", dbContext.Notifications.Single(n => n.RecipientEmployeeId == owner.Id).Message);
+    }
+
+    [Theory]
+    [InlineData("/leave", "/leave")]
+    [InlineData(" /kpi/boards ", "/kpi/boards")]
+    [InlineData("https://evil.example", null)]
+    [InlineData("//evil.example", null)]
+    [InlineData("/\\\\evil.example", null)]
+    [InlineData("javascript:alert(1)", null)]
+    public async Task Execute_Notification_OnlyLinksToPagesOfThePortal(string link, string? expected)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.Employee);
+
+        await RunNotificationAsync(dbContext, owner.Id, owner.Id, "Look at this", link);
+
+        Assert.Equal(expected, Assert.Single(dbContext.Notifications).Link);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Execute_NotificationToSomeoneWhoIsNotHere_FailsWithAReason(bool everWorkedHere)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.Employee);
+        var gone = dbContext.AddEmployee(EmployeeRole.Employee);
+        gone.IsActive = false;
+        dbContext.SaveChanges();
+
+        var run = await RunNotificationAsync(dbContext, owner.Id, everWorkedHere ? gone.Id : Guid.NewGuid(), "Hello");
+
+        Assert.Equal(WorkflowRunStatus.Failed, run.Status);
+        Assert.Equal("The recipient of this notification doesn't exist or has been deactivated.", Assert.Single(run.Steps).ErrorMessage);
+        Assert.Empty(dbContext.Notifications);
+    }
+
+    private static async Task<WorkflowRun> RunNotificationAsync(
+        AcmeHR.Infrastructure.Persistence.ApplicationDbContext dbContext, Guid ownerId, Guid recipientId, string message, string? link = null)
+    {
+        var graph = new
+        {
+            nodes = new object[]
+            {
+                new { id = "trigger-1", type = "manualTrigger", position = new { x = 0, y = 0 }, data = new { } },
+                new
+                {
+                    id = "notify-1", type = "notification", position = new { x = 0, y = 100 },
+                    data = new { recipientEmployeeId = recipientId, message, link },
+                },
+            },
+            edges = new[] { new { id = "e1", source = "trigger-1", target = "notify-1" } },
+        };
+        var run = await SeedWorkflowAndRunAsync(dbContext, ownerId, JsonSerializer.Serialize(graph));
+        await CreateExecutor(dbContext).ExecuteAsync(run.Id, CancellationToken.None);
+        return await ReloadRunAsync(dbContext, run.Id);
+    }
+
+    // A record that couldn't be saved used to be tried again with everything after it, so that nothing could be saved
+    // any more and the run looked as if it was still going on for ever.
+    [Fact]
+    public async Task Execute_WhenTheDatabaseRefusesWhatAStepDid_TheRestOfTheRunGoesOn()
+    {
+        Persistence.ApplicationDbContext? dbContext = null;
+        var refusesNotifications = new WhenSaving(() =>
+            dbContext!.ChangeTracker.Entries<Notification>().Any(e => e.State == EntityState.Added)
+                ? throw new DbUpdateException("violates foreign key constraint")
+                : Task.CompletedTask);
+        using (dbContext = new Persistence.ApplicationDbContext(new DbContextOptionsBuilder<Persistence.ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(refusesNotifications)
+            .Options))
+        {
+            var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+            var graphJson = """
+                {"nodes":[
+                    {"id":"trigger-1","type":"manualTrigger","position":{"x":0,"y":0},"data":{}},
+                    {"id":"notify-1","type":"notification","position":{"x":-100,"y":100},"data":{"recipientEmployeeId":"__OWNER_ID__","message":"Hello"}},
+                    {"id":"code-1","type":"code","position":{"x":100,"y":100},"data":{"code":"return 1;"}}
+                ],"edges":[
+                    {"id":"e1","source":"trigger-1","target":"notify-1"},
+                    {"id":"e2","source":"trigger-1","target":"code-1"}
+                ]}
+                """.Replace("__OWNER_ID__", owner.Id.ToString());
+            var run = await SeedWorkflowAndRunAsync(dbContext, owner.Id, graphJson);
+
+            await CreateExecutor(dbContext).ExecuteAsync(run.Id, CancellationToken.None);
+
+            dbContext.ChangeTracker.Clear();
+            var reloaded = await ReloadRunAsync(dbContext, run.Id);
+            Assert.Equal(WorkflowRunStatus.Failed, reloaded.Status);
+            Assert.NotNull(reloaded.CompletedAtUtc);
+            Assert.Equal(WorkflowStepStatus.Failed, reloaded.Steps.Single(s => s.NodeId == "notify-1").Status);
+            Assert.Equal(WorkflowStepStatus.Succeeded, reloaded.Steps.Single(s => s.NodeId == "code-1").Status);
+            Assert.Empty(dbContext.Notifications);
+        }
+    }
+
+    [Fact]
+    public async Task Execute_VeryLongError_IsShortenedToWhatFits()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var graphJson = """
+            {"nodes":[
+                {"id":"trigger-1","type":"manualTrigger","position":{"x":0,"y":0},"data":{}},
+                {"id":"code-1","type":"code","position":{"x":0,"y":100},"data":{"code":"throw new Error('x'.repeat(5000));"}}
+            ],"edges":[{"id":"e1","source":"trigger-1","target":"code-1"}]}
+            """;
+        var run = await SeedWorkflowAndRunAsync(dbContext, owner.Id, graphJson);
+
+        await CreateExecutor(dbContext).ExecuteAsync(run.Id, CancellationToken.None);
+
+        var error = Assert.Single((await ReloadRunAsync(dbContext, run.Id)).Steps).ErrorMessage!;
+        Assert.StartsWith("Script error: xxx", error);
+        Assert.Equal(WorkflowRunStep.MaxErrorMessageLength, error.Length);
+    }
+
+    [Fact]
+    public async Task Execute_BoardTaskWithATitleThatIsTooLong_FailsWithAReason()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var board = new Board { Id = Guid.NewGuid(), Name = "Ops Board", OwnerEmployeeId = owner.Id };
+        dbContext.Boards.Add(board);
+        var graphJson = """
+            {"nodes":[
+                {"id":"trigger-1","type":"manualTrigger","position":{"x":0,"y":0},"data":{}},
+                {"id":"task-1","type":"boardTask","position":{"x":0,"y":100},"data":{"boardId":"__BOARD_ID__","title":"__TITLE__"}}
+            ],"edges":[{"id":"e1","source":"trigger-1","target":"task-1"}]}
+            """.Replace("__BOARD_ID__", board.Id.ToString()).Replace("__TITLE__", new string('x', 201));
+        var run = await SeedWorkflowAndRunAsync(dbContext, owner.Id, graphJson);
+
+        await CreateExecutor(dbContext).ExecuteAsync(run.Id, CancellationToken.None);
+
+        var step = Assert.Single((await ReloadRunAsync(dbContext, run.Id)).Steps);
+        Assert.Contains("200 characters", step.ErrorMessage);
+        Assert.Empty(dbContext.BoardTasks);
+    }
+
+    // The language of a server decides how it reads "2.5" otherwise. In South African English that's no number.
+    [Theory]
+    [InlineData("greaterThan", "2.4", true)]
+    [InlineData("greaterThan", "2.6", false)]
+    [InlineData("lessThan", "1e3", true)]
+    public async Task Execute_ConditionOnNumbers_WorksInEveryLanguage(string comparison, string value, bool expected)
+    {
+        CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var graphJson = """
+            {"nodes":[
+                {"id":"trigger-1","type":"manualTrigger","position":{"x":0,"y":0},"data":{}},
+                {"id":"code-1","type":"code","position":{"x":0,"y":100},"data":{"code":"return 2.5;"}},
+                {"id":"cond-1","type":"condition","position":{"x":0,"y":200},"data":{"field":"steps.code-1.output","operator":"__OPERATOR__","value":"__VALUE__"}}
+            ],"edges":[
+                {"id":"e1","source":"trigger-1","target":"code-1"},
+                {"id":"e2","source":"code-1","target":"cond-1"}
+            ]}
+            """.Replace("__OPERATOR__", comparison).Replace("__VALUE__", value);
+        var run = await SeedWorkflowAndRunAsync(dbContext, owner.Id, graphJson);
+
+        await CreateExecutor(dbContext).ExecuteAsync(run.Id, CancellationToken.None);
+
+        var step = (await ReloadRunAsync(dbContext, run.Id)).Steps.Single(s => s.NodeId == "cond-1");
+        Assert.Equal($$"""{"result":{{(expected ? "true" : "false")}}}""", step.OutputJson);
+    }
+
+    // The answer of the assistant is about everything that's on the board.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Execute_AiAgentNode_OnABoardOfOthers_IsRefusedBeforeAnythingIsRead(bool boardExists)
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.Employee);
+        var boardOwner = dbContext.AddEmployee(EmployeeRole.HR);
+        var board = new Board { Id = Guid.NewGuid(), Name = "Disciplinary cases", OwnerEmployeeId = boardOwner.Id };
+        dbContext.Boards.Add(board);
+        var aiProvider = new Mock<IAiProvider>(MockBehavior.Strict);
+
+        var run = await RunAiAgentAsync(dbContext, owner.Id, boardExists ? board.Id : Guid.NewGuid(), aiProvider.Object);
+
+        Assert.Equal(
+            "This board doesn't exist, or the owner of this workflow isn't a member of it.", Assert.Single(run.Steps).ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Execute_AiAgentNode_WhenTheModelCannotBeReached_Fails()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var board = new Board { Id = Guid.NewGuid(), Name = "Ops Board", OwnerEmployeeId = owner.Id };
+        dbContext.Boards.Add(board);
+        var aiProvider = new Mock<IAiProvider>();
+        aiProvider
+            .Setup(p => p.GetChatResponseAsync(It.IsAny<AiChatRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AiChatResponse("The assistant is offline.", [], IsError: true));
+
+        var run = await RunAiAgentAsync(dbContext, owner.Id, board.Id, aiProvider.Object);
+
+        Assert.Equal(WorkflowRunStatus.Failed, run.Status);
+        Assert.Equal("The assistant is offline.", Assert.Single(run.Steps).ErrorMessage);
+    }
+
+    private static async Task<WorkflowRun> RunAiAgentAsync(
+        AcmeHR.Infrastructure.Persistence.ApplicationDbContext dbContext, Guid ownerId, Guid boardId, IAiProvider aiProvider)
+    {
+        var graphJson = """
+            {"nodes":[
+                {"id":"trigger-1","type":"manualTrigger","position":{"x":0,"y":0},"data":{}},
+                {"id":"agent-1","type":"aiAgent","position":{"x":0,"y":100},"data":{"boardId":"__BOARD_ID__","instruction":"What is open?"}}
+            ],"edges":[{"id":"e1","source":"trigger-1","target":"agent-1"}]}
+            """.Replace("__BOARD_ID__", boardId.ToString());
+        var run = await SeedWorkflowAndRunAsync(dbContext, ownerId, graphJson);
+        await CreateExecutor(dbContext, aiProvider: aiProvider).ExecuteAsync(run.Id, CancellationToken.None);
+        return await ReloadRunAsync(dbContext, run.Id);
+    }
+
     private static string BuildConditionGraphJson(Guid ownerId, string matchingValue) => """
         {"nodes":[
             {"id":"trigger-1","type":"manualTrigger","position":{"x":0,"y":0},"data":{}},
@@ -336,7 +596,7 @@ public class WorkflowRunExecutorTests
             .Returns(Task.CompletedTask);
 
         var notificationService = new NotificationService(dbContext);
-        var boardTaskService = new BoardTaskService(dbContext, notificationService);
+        var boardTaskService = TestServices.BoardTasks(dbContext);
         var toolDispatcher = new AgentToolDispatcher(boardTaskService, dbContext);
         var boardContextBuilder = new BoardContextBuilder(dbContext);
 

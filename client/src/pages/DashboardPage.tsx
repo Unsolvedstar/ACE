@@ -1,12 +1,13 @@
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { AlertTriangle, CalendarOff, GraduationCap, HeartPulse, TrendingUp, type LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../auth/AuthContext";
 import { getDashboardSummary } from "../api/dashboard";
 import { getMyNotifications } from "../api/notifications";
-import { extractErrorMessage } from "../api/client";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { formatDate, formatDateTime } from "../lib/format";
 import { useCountUp } from "../lib/useCountUp";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole } from "../types/auth";
 import { NAV_ITEMS } from "../config/nav";
 import { ShiftRequestStatus, ShiftRequestStatusLabels, ShiftTypeLabels } from "../types/workShift";
@@ -58,24 +59,22 @@ function RibbonPanel({ title, children }: { title: string; children: React.React
 export function DashboardPage() {
   const { session } = useAuth();
   const firstName = session?.fullName.split(" ")[0] ?? "there";
-  const isLineManager = session?.role === EmployeeRole.LineManager;
+  const isLeaveApprover = session?.role === EmployeeRole.LineManager || session?.role === EmployeeRole.HR;
 
   const [summary, setSummary] = useState<DashboardSummary | null>(null);
   const [activity, setActivity] = useState<NotificationDto[]>([]);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    getDashboardSummary()
-      .then(setSummary)
-      .catch((err) => setError(extractErrorMessage(err)));
-    getMyNotifications()
-      .then((data) => setActivity(data.slice(0, 6)))
-      .catch(() => {
-        // Non-fatal — the activity feed just stays empty.
-      });
-  }, []);
+  const load = useCallback(
+    () =>
+      Promise.all([
+        getDashboardSummary().then(setSummary),
+        getMyNotifications().then((data) => setActivity(data.slice(0, 6))),
+      ]),
+    [],
+  );
+  const page = useLoad(load);
 
-  const loadingDetail = error ?? "Loading...";
+  const missingDetail = page.isLoading ? "Loading..." : "Not available right now";
 
   const incidentsCount = useCountUp(summary ? summary.incidentsThisMonth : null);
   const medicalPercent = useCountUp(summary?.medicalCompliancePercent ?? null, 1);
@@ -91,7 +90,7 @@ export function DashboardPage() {
   );
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       <div>
         <h2 className="text-lg font-semibold tracking-tight text-slate-900 sm:text-xl">Welcome back, {firstName}</h2>
         <p className="text-sm text-slate-500">Here's what's happening today.</p>
@@ -101,31 +100,31 @@ export function DashboardPage() {
         <StatTile
           label="Incidents (MTD)"
           value={incidentsCount !== null ? String(incidentsCount) : "—"}
-          detail={summary ? "Reported this month, org-wide" : loadingDetail}
+          detail={summary ? "Reported this month, org-wide" : missingDetail}
           icon={AlertTriangle}
         />
         <StatTile
           label="Medical Compliance"
           value={formatPercent(medicalPercent)}
-          detail={summary ? "Employees with a current fit status" : loadingDetail}
+          detail={summary ? "Employees with a current fit status" : missingDetail}
           icon={HeartPulse}
         />
         <StatTile
           label="Training Compliance"
           value={formatPercent(trainingPercent)}
-          detail={summary ? "Certificates not yet expired" : loadingDetail}
+          detail={summary ? "Certificates not yet expired" : missingDetail}
           icon={GraduationCap}
         />
         <StatTile
           label="Leave Requests"
           value={pendingLeave !== null ? String(pendingLeave) : "—"}
-          detail={summary ? (isLineManager ? "Pending your approval" : "Your pending requests") : loadingDetail}
+          detail={summary ? (isLeaveApprover ? "Pending your approval" : "Your pending requests") : missingDetail}
           icon={CalendarOff}
         />
         <StatTile
           label="KPI Score"
           value={formatPercent(kpiScore)}
-          detail={summary ? "Your latest KPI appraisal" : loadingDetail}
+          detail={summary ? "Your latest KPI appraisal" : missingDetail}
           icon={TrendingUp}
         />
       </div>
@@ -133,9 +132,7 @@ export function DashboardPage() {
       <div className="flex flex-col gap-4 lg:flex-row">
         <RibbonPanel title="Recent Shift Requests">
           {!summary || summary.recentShiftRequests.length === 0 ? (
-            <p className="px-5 py-8 text-center text-sm text-slate-500">
-              {summary ? "No shift requests yet." : loadingDetail}
-            </p>
+            <EmptyNote>No shift requests yet.</EmptyNote>
           ) : (
             <ul className="flex flex-col divide-y divide-slate-100">
               {summary.recentShiftRequests.map((request) => (
@@ -159,7 +156,7 @@ export function DashboardPage() {
 
         <RibbonPanel title="Latest Activity">
           {activity.length === 0 ? (
-            <p className="px-5 py-8 text-center text-sm text-slate-500">No recent activity.</p>
+            <EmptyNote>No recent activity.</EmptyNote>
           ) : (
             <ul className="flex flex-col divide-y divide-slate-100">
               {activity.map((entry) => (
@@ -195,6 +192,6 @@ export function DashboardPage() {
           ))}
         </div>
       </div>
-    </div>
+    </LoadStatus>
   );
 }

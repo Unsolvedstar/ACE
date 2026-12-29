@@ -1,4 +1,4 @@
-import { apiClient } from "./client";
+import { apiClient, REFRESH_TOKEN_STORAGE_KEY } from "./client";
 import type { ChangePasswordRequest, ProfileDto, SetSignatureRequest, SignatureDto } from "../types/account";
 
 export async function getProfile(): Promise<ProfileDto> {
@@ -6,8 +6,10 @@ export async function getProfile(): Promise<ProfileDto> {
   return data;
 }
 
+/** This ends the person's other sessions. The token tells the server which one is this one, so that it goes on. */
 export async function changePassword(request: ChangePasswordRequest): Promise<void> {
-  await apiClient.post("/account/change-password", request);
+  const refreshToken = localStorage.getItem(REFRESH_TOKEN_STORAGE_KEY);
+  await apiClient.post("/account/change-password", { ...request, refreshToken });
 }
 
 export async function getSignature(): Promise<SignatureDto> {

@@ -14,19 +14,26 @@ public class CreateWorkflowRequestValidator : AbstractValidator<CreateWorkflowRe
 
 public class UpdateWorkflowRequestValidator : AbstractValidator<UpdateWorkflowRequest>
 {
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+
     public UpdateWorkflowRequestValidator()
     {
         RuleFor(x => x.Name).NotEmpty().MaximumLength(150);
         RuleFor(x => x.Description).MaximumLength(1000);
-        RuleFor(x => x.GraphJson).NotEmpty().Must(BeValidJson).WithMessage("GraphJson must be valid JSON.");
+        RuleFor(x => x.GraphJson).NotEmpty().Must(BeAGraph).WithMessage("This isn't a valid workflow.");
     }
 
-    private static bool BeValidJson(string graphJson)
+    private static bool BeAGraph(string graphJson)
     {
         try
         {
-            using var _ = JsonDocument.Parse(graphJson);
-            return true;
+            var graph = JsonSerializer.Deserialize<WorkflowGraphDto>(graphJson, JsonOptions);
+
+            // The lengths are those of the columns that a run is recorded in.
+            return graph is { Nodes: not null, Edges: not null }
+                && graph.Nodes.All(n => n is { Id.Length: > 0 and <= 100, Type.Length: > 0 and <= 50, Data: not null })
+                && graph.Nodes.DistinctBy(n => n.Id).Count() == graph.Nodes.Count
+                && graph.Edges.All(e => e is { Source: not null, Target: not null });
         }
         catch (JsonException)
         {

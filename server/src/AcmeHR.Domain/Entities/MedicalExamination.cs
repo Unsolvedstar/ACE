@@ -18,4 +18,7 @@ public class MedicalExamination
     public Guid ExaminedByEmployeeId { get; set; }
     public Employee? ExaminedByEmployee { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+
+    // Valid up to and including the expiry date, the same rule certificates use.
+    public bool IsExpiredOn(DateOnly date) => ExpiryDate < date;
 }

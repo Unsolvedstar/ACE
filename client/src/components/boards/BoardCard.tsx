@@ -22,9 +22,11 @@ const STATUS_COLORS: Record<BoardStatus, string> = {
 
 interface BoardCardProps {
   board: BoardDto;
+  /** Leaves room for a button in the upper right corner. */
+  hasMenu?: boolean;
 }
 
-export function BoardCard({ board }: BoardCardProps) {
+export function BoardCard({ board, hasMenu = false }: BoardCardProps) {
   const visibleMembers = board.members.slice(0, MAX_VISIBLE_MEMBERS);
   const overflowCount = board.members.length - visibleMembers.length;
   const statusColor = STATUS_COLORS[board.status];
@@ -34,7 +36,7 @@ export function BoardCard({ board }: BoardCardProps) {
       to={`/kpi/boards/${board.id}`}
       className="flex flex-col gap-3 rounded-xl border-l-4 border-l-gold-600 bg-white p-4 shadow-lg transition-all duration-200 hover:-translate-y-1 hover:shadow-2xl"
     >
-      <div className="flex items-start justify-between gap-3">
+      <div className={`flex items-start justify-between gap-3 ${hasMenu ? "pr-7" : ""}`}>
         <div className="min-w-0">
           <p className="truncate text-sm font-semibold text-slate-900">{board.name}</p>
           <p className="truncate text-xs text-slate-500">Owned by {board.ownerEmployeeName}</p>

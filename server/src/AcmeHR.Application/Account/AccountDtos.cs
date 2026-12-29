@@ -11,7 +11,10 @@ public record ProfileDto(
     EmployeeRole Role,
     string SiteName);
 
-public record ChangePasswordRequest(string CurrentPassword, string NewPassword);
+/// <param name="RefreshToken">
+/// Of the session that the password is changed in. That one goes on, while all others end.
+/// </param>
+public record ChangePasswordRequest(string CurrentPassword, string NewPassword, string? RefreshToken = null);
 
 public record SetSignatureRequest(string SignaturePngBase64);
 

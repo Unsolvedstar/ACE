@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { AlertTriangle, CalendarDays, CheckCircle2, Clock, LayoutGrid, Trophy, Users } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
 import { getCompletedBoards, getMyPerformance, getOrgPerformance, getOrgPerformanceSummary } from "../api/performance";
 import { getAllSites } from "../api/sites";
-import { extractErrorMessage } from "../api/client";
 import { PersonAvatar } from "../components/boards/PersonAvatar";
 import { KpiSkeletonCard, KpiSkeletonStat } from "../components/KpiSkeletons";
+import { LoadStatus } from "../components/LoadStatus";
 import { useCountUp } from "../lib/useCountUp";
 import { formatDate } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { BoardPriority, BoardPriorityColors, BoardPriorityLabels } from "../types/board";
 import { EmployeeRole } from "../types/auth";
 import {
@@ -208,53 +209,33 @@ export function PerformancePage() {
   const [completedBoards, setCompletedBoards] = useState<CompletedBoardDto[]>([]);
   const [sites, setSites] = useState<SiteAdminDto[]>([]);
   const [selectedSiteId, setSelectedSiteId] = useState<string>("");
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
 
-  const loadMine = useCallback(async (activeRange: PerformanceRange) => {
-    try {
-      setMyPerformance(await getMyPerformance(activeRange));
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  const loadOrg = useCallback(async (activeRange: PerformanceRange, siteId: string) => {
-    try {
-      const [performance, summary, boards] = await Promise.all([
-        getOrgPerformance(activeRange, siteId || undefined),
-        getOrgPerformanceSummary(siteId || undefined),
-        getCompletedBoards(siteId || undefined),
+  const load = useCallback(
+    async (isCurrent: () => boolean) => {
+      if (!isOrgView) {
+        const mine = await getMyPerformance(range);
+        if (isCurrent()) setMyPerformance(mine);
+        return;
+      }
+      const siteId = selectedSiteId || undefined;
+      const [performance, summary, boards, allSites] = await Promise.all([
+        getOrgPerformance(range, siteId),
+        getOrgPerformanceSummary(siteId),
+        getCompletedBoards(siteId),
+        isExecutive ? getAllSites() : [],
       ]);
+      if (!isCurrent()) return;
       setOrgPerformance(performance);
       setOrgSummary(summary);
       setCompletedBoards(boards);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    setIsLoading(true);
-    if (isOrgView) {
-      loadOrg(range, selectedSiteId);
-    } else {
-      loadMine(range);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOrgView, range, selectedSiteId]);
-
-  useEffect(() => {
-    if (isExecutive) {
-      getAllSites()
-        .then(setSites)
-        .catch((err) => setError(extractErrorMessage(err)));
-    }
-  }, [isExecutive]);
+      setSites(allSites);
+    },
+    [isOrgView, isExecutive, range, selectedSiteId],
+  );
+  const page = useLoad(load);
+  const { isLoading } = page;
+  // What was loaded before is about another period or site.
+  const hasFailed = page.error !== null;
 
   const maxCompleted = useMemo(() => Math.max(1, ...orgPerformance.map((r) => r.tasksCompleted)), [orgPerformance]);
   const sortedOrgPerformance = useMemo(
@@ -263,12 +244,13 @@ export function PerformancePage() {
   );
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 className="text-lg font-semibold text-slate-900">Performance</h2>
         <div className="flex flex-wrap items-center gap-2">
           {isExecutive && (
             <select
+              aria-label="Site"
               value={selectedSiteId}
               onChange={(e) => setSelectedSiteId(e.target.value)}
               className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 focus:border-gold-500 focus:outline-none"
@@ -285,9 +267,8 @@ export function PerformancePage() {
         </div>
       </div>
 
-      {error && <p className="text-sm text-red-600">{error}</p>}
-
       {!isOrgView &&
+        !hasFailed &&
         (isLoading ? (
           <div className="flex flex-wrap gap-2">
             <KpiSkeletonStat />
@@ -307,7 +288,7 @@ export function PerformancePage() {
           )
         ))}
 
-      {isOrgView && (
+      {isOrgView && !hasFailed && (
         <>
           <section className="flex flex-wrap gap-3">
             {isLoading || !orgSummary ? (
@@ -327,7 +308,11 @@ export function PerformancePage() {
                 <SummaryTile
                   label="Top Performer This Week"
                   value={orgSummary.topPerformerName ?? "—"}
-                  sub={orgSummary.topPerformerName ? `${orgSummary.topPerformerTasksDoneThisWeek} tasks done` : undefined}
+                  sub={
+                    orgSummary.topPerformerName
+                      ? `${orgSummary.topPerformerTasksDoneThisWeek} ${orgSummary.topPerformerTasksDoneThisWeek === 1 ? "task" : "tasks"} done`
+                      : undefined
+                  }
                   icon={Trophy}
                   color="#5b5bd6"
                 />
@@ -399,6 +384,6 @@ export function PerformancePage() {
           </section>
         </>
       )}
-    </div>
+    </LoadStatus>
   );
 }

@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { createBoard } from '../../../src/api/boards';
 import { getMyTeam } from '../../../src/api/team';
 import { extractErrorMessage } from '../../../src/api/client';
+import { LoadError } from '../../../src/components/LoadError';
 import { colors } from '../../../src/theme/colors';
 
 export default function CreateBoardScreen() {
@@ -24,12 +25,17 @@ export default function CreateBoardScreen() {
         siteId: null,
         initialMemberEmployeeIds: Array.from(selectedIds),
       }),
-    onSuccess: async (board) => {
-      await queryClient.invalidateQueries({ queryKey: ['boards', 'mine'] });
-      router.replace(`/boards/${board.id}`);
-    },
+    onMutate: () => setError(null),
     onError: (err) => setError(extractErrorMessage(err)),
+    // After an error too, since only the answer may have been lost.
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: ['boards', 'mine'] }),
   });
+
+  function handleSubmit() {
+    // Not with the callbacks above: this one isn't called if the screen has been left in the meantime. It would
+    // then replace the one that they went to.
+    mutation.mutate(undefined, { onSuccess: (board) => router.replace(`/boards/${board.id}`) });
+  }
 
   function toggleMember(id: string) {
     setSelectedIds((prev) => {
@@ -41,7 +47,8 @@ export default function CreateBoardScreen() {
   }
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+    // "handled": otherwise the first tap on a button only closes the keyboard.
+    <ScrollView style={styles.container} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <Text style={styles.label}>Board name</Text>
       <TextInput style={styles.input} value={name} onChangeText={setName} placeholder="e.g. Site Safety Q1" />
 
@@ -55,10 +62,12 @@ export default function CreateBoardScreen() {
       />
 
       <Text style={styles.label}>Add members from your team</Text>
-      {team.isLoading ? (
-        <ActivityIndicator />
-      ) : team.data && team.data.length > 0 ? (
-        team.data.map((member) => {
+      <LoadError queries={[team]} />
+      {team.isLoading ? <ActivityIndicator /> : null}
+      {team.data?.length === 0 ? (
+        <Text style={styles.emptyText}>No direct reports found. You can add members later.</Text>
+      ) : (
+        team.data?.map((member) => {
           const selected = selectedIds.has(member.id);
           return (
             <Pressable key={member.id} style={styles.memberRow} onPress={() => toggleMember(member.id)}>
@@ -70,16 +79,14 @@ export default function CreateBoardScreen() {
             </Pressable>
           );
         })
-      ) : (
-        <Text style={styles.emptyText}>No direct reports found. You can add members later.</Text>
       )}
 
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <Pressable
-        style={[styles.button, (!name || mutation.isPending) && styles.buttonDisabled]}
-        disabled={!name || mutation.isPending}
-        onPress={() => mutation.mutate()}
+        style={[styles.button, (!name.trim() || mutation.isPending) && styles.buttonDisabled]}
+        disabled={!name.trim() || mutation.isPending}
+        onPress={handleSubmit}
       >
         {mutation.isPending ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>Create Board</Text>}
       </Pressable>

@@ -231,8 +231,8 @@ public class BoardPerformanceService(ApplicationDbContext dbContext) : IBoardPer
                     foreach (var (board, completionPercentage) in rows)
                     {
                         table.Cell().Text(board.Name);
-                        table.Cell().Text(board.Priority.ToString());
-                        table.Cell().Text(board.Status.ToString());
+                        table.Cell().Text(board.Priority.ToWords());
+                        table.Cell().Text(board.Status.ToWords());
                         table.Cell().Text($"{completionPercentage}%");
                         table.Cell().Text(board.Deadline.HasValue ? board.Deadline.Value.ToString("d MMM yyyy") : "No deadline");
                     }

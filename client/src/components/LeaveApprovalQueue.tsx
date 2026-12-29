@@ -1,5 +1,7 @@
 import { useRef, useState } from "react";
 import { AttachmentsPanel } from "./AttachmentsPanel";
+import { EmptyNote } from "./LoadStatus";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { SignaturePad, type SignaturePadHandle } from "./SignaturePad";
 import { formatDate } from "../lib/format";
 import { AttachmentEntityType } from "../types/attachment";
@@ -10,11 +12,21 @@ interface LeaveApprovalQueueProps {
   items: LeaveRequestDto[];
   isBusy: boolean;
   hasSavedSignature: boolean;
-  onApprove: (id: string, signaturePngBase64?: string) => void;
-  onReject: (id: string, reason: string) => void;
+  currentEmployeeId: string | undefined;
+  onApprove: (id: string, signaturePngBase64?: string) => Promise<boolean>;
+  /** Resolves to whether it worked. What was typed or drawn stays there if it didn't. */
+  onReject: (id: string, reason: string) => Promise<boolean>;
 }
 
-export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, onApprove, onReject }: LeaveApprovalQueueProps) {
+export function LeaveApprovalQueue({
+  title,
+  items,
+  isBusy,
+  hasSavedSignature,
+  currentEmployeeId,
+  onApprove,
+  onReject,
+}: LeaveApprovalQueueProps) {
   const [rejectingId, setRejectingId] = useState<string | null>(null);
   const [reason, setReason] = useState("");
   const [approvingId, setApprovingId] = useState<string | null>(null);
@@ -27,15 +39,13 @@ export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, on
     setReason("");
   }
 
-  function confirmReject(id: string) {
-    onReject(id, reason);
-    setRejectingId(null);
-    setReason("");
+  async function confirmReject(id: string) {
+    if (await onReject(id, reason)) setRejectingId(null);
   }
 
   function handleApproveClick(id: string) {
     if (hasSavedSignature) {
-      onApprove(id);
+      void onApprove(id);
       return;
     }
     setRejectingId(null);
@@ -43,14 +53,13 @@ export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, on
     setApprovingId(id);
   }
 
-  function confirmApprove(id: string) {
+  async function confirmApprove(id: string) {
     const drawn = signaturePadRef.current?.getSignature();
     if (!drawn) {
       setSignError("Please sign to approve this request.");
       return;
     }
-    onApprove(id, drawn);
-    setApprovingId(null);
+    if (await onApprove(id, drawn)) setApprovingId(null);
   }
 
   return (
@@ -59,7 +68,7 @@ export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, on
         <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">Nothing pending approval.</p>
+        <EmptyNote>Nothing pending approval.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => (
@@ -82,24 +91,28 @@ export function LeaveApprovalQueue({ title, items, isBusy, hasSavedSignature, on
                   <p className="mt-1 text-xs text-slate-500">Reason: {item.reason}</p>
                   <p className="text-xs text-slate-500">Contact during leave: {item.contactNumber}</p>
                 </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => handleApproveClick(item.id)}
-                    className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
-                  >
-                    Approve
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => startReject(item.id)}
-                    className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
-                  >
-                    Reject
-                  </button>
-                </div>
+                {item.employeeId === currentEmployeeId ? (
+                  <OwnRequestNote />
+                ) : (
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => handleApproveClick(item.id)}
+                      className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => startReject(item.id)}
+                      className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-500 disabled:opacity-50"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
               </div>
 
               <AttachmentsPanel

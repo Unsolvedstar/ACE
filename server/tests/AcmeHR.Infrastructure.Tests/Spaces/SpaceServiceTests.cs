@@ -64,4 +64,33 @@ public class SpaceServiceTests
         Assert.True(result.Succeeded);
         Assert.Equal(2, result.Value!.Members.Count);
     }
+
+    [Fact]
+    public async Task RemoveMember_TheOwner_IsRefused()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var service = new SpaceService(dbContext, new NotificationService(dbContext));
+        var space = (await service.CreateAsync(owner.Id, new CreateSpaceRequest("Ops", null, null, []))).Value!;
+
+        var result = await service.RemoveMemberAsync(space.Id, owner.Id, owner.Id);
+
+        Assert.Equal("The owner can't be removed from their own space.", result.Error);
+    }
+
+    [Fact]
+    public async Task Members_WhoLeftTheCompany_CannotBeAdded()
+    {
+        using var dbContext = TestDbContextFactory.Create();
+        var owner = dbContext.AddEmployee(EmployeeRole.LineManager);
+        var gone = dbContext.AddEmployee(EmployeeRole.Employee);
+        gone.IsActive = false;
+        await dbContext.SaveChangesAsync();
+        var service = new SpaceService(dbContext, new NotificationService(dbContext));
+
+        Assert.False((await service.CreateAsync(owner.Id, new CreateSpaceRequest("Ops", null, null, [gone.Id]))).Succeeded);
+
+        var space = (await service.CreateAsync(owner.Id, new CreateSpaceRequest("Ops", null, null, []))).Value!;
+        Assert.False((await service.AddMemberAsync(space.Id, owner.Id, new AddSpaceMemberRequest(gone.Id))).Succeeded);
+    }
 }

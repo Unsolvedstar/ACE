@@ -24,4 +24,9 @@
     <ProjectReference Include="..\..\src\AcmeHR.Api\AcmeHR.Api.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- For NginxConfigTests. -->
+    <None Include="..\..\..\client\nginx.conf" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

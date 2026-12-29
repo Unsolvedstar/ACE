@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
-import { uploadAttachment } from "../api/attachments";
+import { attachToSaved } from "../api/attachments";
 import { extractErrorMessage } from "../api/client";
 import {
   getActiveLegalAppointments,
@@ -10,12 +10,17 @@ import {
   reviewLegalAppointment,
   submitLegalAppointment,
 } from "../api/legalAppointments";
+import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { LegalAppointmentApprovalQueue } from "../components/LegalAppointmentApprovalQueue";
 import { LegalAppointmentRevokeQueue } from "../components/LegalAppointmentRevokeQueue";
 import { LegalAppointmentStatusBadge } from "../components/LegalAppointmentStatusBadge";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
 import { formatDate, formatDateTime } from "../lib/format";
+import { useAction } from "../lib/useAction";
+import { useLoad } from "../lib/useLoad";
 import { AttachmentEntityType } from "../types/attachment";
 import { EmployeeRole } from "../types/auth";
 import { LegalAppointmentType, LegalAppointmentTypeLabels, type LegalAppointmentDto } from "../types/legalAppointment";
@@ -38,6 +43,7 @@ const initialForm: LegalAppointmentRequestForm = {
 
 export function LegalAppointmentsPage() {
   const { session } = useAuth();
+  const { showSuccess } = useToast();
   const isSafetyOfficer = session?.role === EmployeeRole.SafetyOfficer;
   const isHR = session?.role === EmployeeRole.HR;
   const isExecutive = session?.role === EmployeeRole.Executive;
@@ -50,48 +56,40 @@ export function LegalAppointmentsPage() {
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isBusy, setIsBusy] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<AttachmentInputHandle>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const requests: Promise<unknown>[] = [getMyLegalAppointments().then(setMyAppointments)];
-      if (canViewQueues) {
-        requests.push(getPendingLegalAppointmentApprovals().then(setPendingQueue));
-        requests.push(getActiveLegalAppointments().then(setActiveAppointments));
-      }
-      await Promise.all(requests);
-    } catch (err) {
-      setError(extractErrorMessage(err));
+  const load = useCallback(async () => {
+    const requests: Promise<unknown>[] = [getMyLegalAppointments().then(setMyAppointments)];
+    if (canViewQueues) {
+      requests.push(getPendingLegalAppointmentApprovals().then(setPendingQueue));
+      requests.push(getActiveLegalAppointments().then(setActiveAppointments));
     }
+    await Promise.all(requests);
   }, [canViewQueues]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  const page = useLoad(load);
+  const { isBusy, act } = useAction(page.reload);
 
   async function handleSubmit() {
     setError(null);
     setIsSubmitting(true);
     try {
       const appointment = await submitLegalAppointment(form);
-      if (attachmentFile) {
-        try {
-          await uploadAttachment(AttachmentEntityType.LegalAppointment, appointment.id, attachmentFile);
-        } catch (err) {
-          setError(
-            `The appointment request was submitted, but the attachment failed to upload: ${extractErrorMessage(err)}. Attach it below.`,
-          );
-          await loadAll();
-          return;
-        }
-      }
+      const problem = await attachToSaved(
+        "Your request was submitted",
+        AttachmentEntityType.LegalAppointment,
+        appointment.id,
+        attachmentFile,
+      );
       setForm(initialForm);
       setAttachmentFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      await loadAll();
+      fileInputRef.current?.clear();
+      setError(problem);
+      if (!problem) showSuccess("Your request was submitted.");
+      await page.reload();
+      return true;
     } catch (err) {
       setError(extractErrorMessage(err));
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -169,71 +167,32 @@ export function LegalAppointmentsPage() {
           </label>
           <label className="flex flex-col gap-1 text-sm text-slate-700 sm:col-span-2">
             Attachment (optional)
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
-            />
+            <AttachmentInput ref={fileInputRef} file={attachmentFile} onSelect={setAttachmentFile} />
           </label>
         </div>
       ),
     },
   ];
 
-  async function handleApprove(id: string) {
-    setIsBusy(true);
-    try {
-      await reviewLegalAppointment(id, { approve: true });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsBusy(false);
-    }
-  }
-
-  async function handleReject(id: string, reason: string) {
-    setIsBusy(true);
-    try {
-      await reviewLegalAppointment(id, { approve: false, rejectionReason: reason || undefined });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsBusy(false);
-    }
-  }
-
-  async function handleRevoke(id: string) {
-    setIsBusy(true);
-    try {
-      await revokeLegalAppointment(id, {});
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsBusy(false);
-    }
-  }
-
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       {canViewQueues && (
         <>
           <LegalAppointmentApprovalQueue
             items={pendingQueue}
             isBusy={isBusy}
             canManage={isSafetyOfficer}
-            onApprove={handleApprove}
-            onReject={handleReject}
+            currentEmployeeId={session?.employeeId}
+            onApprove={(id) => act(() => reviewLegalAppointment(id, { approve: true }))}
+            onReject={(id, reason) =>
+              act(() => reviewLegalAppointment(id, { approve: false, rejectionReason: reason || undefined }))
+            }
           />
           <LegalAppointmentRevokeQueue
             items={activeAppointments}
             isBusy={isBusy}
             canManage={isSafetyOfficer}
-            onRevoke={handleRevoke}
+            onRevoke={(id) => act(() => revokeLegalAppointment(id, {}))}
           />
         </>
       )}
@@ -255,47 +214,49 @@ export function LegalAppointmentsPage() {
           <h3 className="text-sm font-semibold text-slate-900">My legal appointments</h3>
         </div>
         {myAppointments.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No legal appointments yet.</p>
+          <EmptyNote>No legal appointments yet.</EmptyNote>
         ) : (
-          <table className="w-full text-left text-sm">
-            <thead>
-              <tr className="text-xs uppercase tracking-wide text-slate-500">
-                <th className="px-6 py-2 font-medium">Type</th>
-                <th className="px-6 py-2 font-medium">Appointed by</th>
-                <th className="px-6 py-2 font-medium">Valid</th>
-                <th className="px-6 py-2 font-medium">Status</th>
-                <th className="px-6 py-2 font-medium">Submitted</th>
-                <th className="px-6 py-2 font-medium">Rejection reason</th>
-                <th className="px-6 py-2 font-medium">Attachments</th>
-              </tr>
-            </thead>
-            <tbody>
-              {myAppointments.map((appointment) => (
-                <tr key={appointment.id} className="border-t border-slate-100">
-                  <td className="px-6 py-2 text-slate-700">{LegalAppointmentTypeLabels[appointment.appointmentType]}</td>
-                  <td className="px-6 py-2 text-slate-700">{appointment.appointedBy}</td>
-                  <td className="px-6 py-2 text-slate-700">
-                    {formatDate(appointment.validFrom)} – {formatDate(appointment.validTo)}
-                  </td>
-                  <td className="px-6 py-2">
-                    <LegalAppointmentStatusBadge status={appointment.status} />
-                  </td>
-                  <td className="px-6 py-2 text-slate-700">{formatDateTime(appointment.createdAtUtc)}</td>
-                  <td className="px-6 py-2 text-slate-500">{appointment.rejectionReason ?? "—"}</td>
-                  <td className="px-6 py-2">
-                    <AttachmentsPanel
-                      entityType={AttachmentEntityType.LegalAppointment}
-                      entityId={appointment.id}
-                      canUpload={isSafetyOfficer}
-                      compact
-                    />
-                  </td>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[40rem] text-left text-sm">
+              <thead>
+                <tr className="text-xs uppercase tracking-wide text-slate-500">
+                  <th className="px-6 py-2 font-medium">Type</th>
+                  <th className="px-6 py-2 font-medium">Appointed by</th>
+                  <th className="px-6 py-2 font-medium">Valid</th>
+                  <th className="px-6 py-2 font-medium">Status</th>
+                  <th className="px-6 py-2 font-medium">Submitted</th>
+                  <th className="px-6 py-2 font-medium">Rejection reason</th>
+                  <th className="px-6 py-2 font-medium">Attachments</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {myAppointments.map((appointment) => (
+                  <tr key={appointment.id} className="border-t border-slate-100">
+                    <td className="px-6 py-2 text-slate-700">{LegalAppointmentTypeLabels[appointment.appointmentType]}</td>
+                    <td className="px-6 py-2 text-slate-700">{appointment.appointedBy}</td>
+                    <td className="px-6 py-2 text-slate-700">
+                      {formatDate(appointment.validFrom)} – {formatDate(appointment.validTo)}
+                    </td>
+                    <td className="px-6 py-2">
+                      <LegalAppointmentStatusBadge status={appointment.status} />
+                    </td>
+                    <td className="px-6 py-2 text-slate-700">{formatDateTime(appointment.createdAtUtc)}</td>
+                    <td className="px-6 py-2 text-slate-500">{appointment.rejectionReason ?? "—"}</td>
+                    <td className="px-6 py-2">
+                      <AttachmentsPanel
+                        entityType={AttachmentEntityType.LegalAppointment}
+                        entityId={appointment.id}
+                        canUpload
+                        compact
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

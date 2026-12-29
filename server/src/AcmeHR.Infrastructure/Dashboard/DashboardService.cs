@@ -1,5 +1,8 @@
 using AcmeHR.Application.Dashboard;
+using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Certificates;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -12,12 +15,12 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
         var employee = await dbContext.Employees.FindAsync([employeeId], cancellationToken)
             ?? throw new InvalidOperationException("Employee profile not found.");
 
-        var pendingLeaveCount = await GetPendingLeaveCountAsync(employee.Id, employee.Role, cancellationToken);
+        var pendingLeaveCount = await GetPendingLeaveCountAsync(employee, cancellationToken);
         var incidentsThisMonth = await GetIncidentsThisMonthAsync(cancellationToken);
         var medicalCompliancePercent = await GetMedicalCompliancePercentAsync(cancellationToken);
         var trainingCompliancePercent = await GetTrainingCompliancePercentAsync(cancellationToken);
         var myKpiOverallScorePercent = await GetMyKpiOverallScorePercentAsync(employeeId, cancellationToken);
-        var recentShiftRequests = await GetRecentShiftRequestsAsync(employee.Id, employee.Role, cancellationToken);
+        var recentShiftRequests = await GetRecentShiftRequestsAsync(employee, cancellationToken);
 
         return new DashboardSummaryDto(
             pendingLeaveCount,
@@ -28,14 +31,29 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
             recentShiftRequests);
     }
 
-    private async Task<int> GetPendingLeaveCountAsync(Guid employeeId, EmployeeRole role, CancellationToken cancellationToken)
+    // For those who approve leave: how many requests are waiting for them. For everybody else: how many of
+    // their own are still waiting for someone.
+    private async Task<int> GetPendingLeaveCountAsync(Employee employee, CancellationToken cancellationToken)
     {
-        return role == EmployeeRole.LineManager
-            ? await dbContext.LeaveRequests.CountAsync(r => r.Status == LeaveRequestStatus.PendingLineManagerApproval, cancellationToken)
-            : await dbContext.LeaveRequests.CountAsync(
-                r => r.EmployeeId == employeeId
-                    && (r.Status == LeaveRequestStatus.PendingLineManagerApproval || r.Status == LeaveRequestStatus.PendingHRApproval),
-                cancellationToken);
+        var requests = dbContext.LeaveRequests;
+        switch (employee.Role)
+        {
+            case EmployeeRole.LineManager:
+                var lookedAfter = dbContext.EmployeesLookedAfterBy(employee);
+                return await requests.CountAsync(
+                    r => r.Status == LeaveRequestStatus.PendingLineManagerApproval && lookedAfter.Contains(r.EmployeeId),
+                    cancellationToken);
+
+            case EmployeeRole.HR:
+                return await requests.CountAsync(
+                    r => r.Status == LeaveRequestStatus.PendingHRApproval && r.EmployeeId != employee.Id, cancellationToken);
+
+            default:
+                return await requests.CountAsync(
+                    r => r.EmployeeId == employee.Id
+                        && (r.Status == LeaveRequestStatus.PendingLineManagerApproval || r.Status == LeaveRequestStatus.PendingHRApproval),
+                    cancellationToken);
+        }
     }
 
     private async Task<int> GetIncidentsThisMonthAsync(CancellationToken cancellationToken)
@@ -47,37 +65,46 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
             .CountAsync(i => i.CreatedAtUtc >= startOfMonth, cancellationToken);
     }
 
+    // The share of active employees whose latest medical found them fit and hasn't run out. Someone
+    // with no medical at all counts as not compliant, the same as someone whose medical has expired.
     private async Task<double?> GetMedicalCompliancePercentAsync(CancellationToken cancellationToken)
     {
-        var examinations = await dbContext.MedicalExaminations
-            .Select(m => new { m.EmployeeId, m.ExamDate, m.Status })
-            .ToListAsync(cancellationToken);
-
-        if (examinations.Count == 0)
+        // Nothing recorded at all means the module isn't in use yet, which isn't the same as 0%.
+        if (!await dbContext.MedicalExaminations.AnyAsync(cancellationToken))
         {
             return null;
         }
 
-        var latestByEmployee = examinations
-            .GroupBy(m => m.EmployeeId)
-            .Select(g => g.OrderByDescending(m => m.ExamDate).First().Status)
-            .ToList();
+        var activeEmployeeCount = await dbContext.Employees.CountAsync(e => e.IsActive, cancellationToken);
+        if (activeEmployeeCount == 0)
+        {
+            return null;
+        }
 
-        var compliantCount = latestByEmployee.Count(status => status is FitnessStatus.Fit or FitnessStatus.FitWithRestrictions);
-        return Math.Round(compliantCount * 100.0 / latestByEmployee.Count, 1);
+        var examinations = await dbContext.MedicalExaminations
+            .Where(m => m.Employee!.IsActive)
+            .ToListAsync(cancellationToken);
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var compliantCount = examinations
+            .GroupBy(m => m.EmployeeId)
+            .Select(g => g.OrderByDescending(m => m.ExamDate).ThenByDescending(m => m.CreatedAtUtc).First())
+            .Count(m => m.Status is FitnessStatus.Fit or FitnessStatus.FitWithRestrictions && !m.IsExpiredOn(today));
+
+        return Math.Round(compliantCount * 100.0 / activeEmployeeCount, 1);
     }
 
     private async Task<double?> GetTrainingCompliancePercentAsync(CancellationToken cancellationToken)
     {
-        var expiryDates = await dbContext.Certificates.Select(c => c.ExpiryDate).ToListAsync(cancellationToken);
-        if (expiryDates.Count == 0)
+        var certificates = await CurrentCertificates.LoadAsync(dbContext, cancellationToken);
+        if (certificates.Count == 0)
         {
             return null;
         }
 
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var compliantCount = expiryDates.Count(expiry => expiry >= today);
-        return Math.Round(compliantCount * 100.0 / expiryDates.Count, 1);
+        var compliantCount = certificates.Count(c => c.ExpiryDate >= today);
+        return Math.Round(compliantCount * 100.0 / certificates.Count, 1);
     }
 
     private async Task<double?> GetMyKpiOverallScorePercentAsync(Guid employeeId, CancellationToken cancellationToken)
@@ -100,13 +127,19 @@ public class DashboardService(ApplicationDbContext dbContext) : IDashboardServic
     }
 
     private async Task<IReadOnlyList<RecentShiftRequestDto>> GetRecentShiftRequestsAsync(
-        Guid employeeId, EmployeeRole role, CancellationToken cancellationToken)
+        Employee employee, CancellationToken cancellationToken)
     {
-        var query = role is EmployeeRole.LineManager or EmployeeRole.HR or EmployeeRole.Executive
-            ? dbContext.ShiftChangeRequests.Include(r => r.Employee)
-            : dbContext.ShiftChangeRequests.Include(r => r.Employee).Where(r => r.EmployeeId == employeeId);
+        var lookedAfter = dbContext.EmployeesLookedAfterBy(employee);
+        var query = employee.Role switch
+        {
+            EmployeeRole.HR or EmployeeRole.Executive => dbContext.ShiftChangeRequests,
+            EmployeeRole.LineManager => dbContext.ShiftChangeRequests
+                .Where(r => r.EmployeeId == employee.Id || lookedAfter.Contains(r.EmployeeId)),
+            _ => dbContext.ShiftChangeRequests.Where(r => r.EmployeeId == employee.Id),
+        };
 
         var requests = await query
+            .Include(r => r.Employee)
             .OrderByDescending(r => r.CreatedAtUtc)
             .Take(5)
             .ToListAsync(cancellationToken);

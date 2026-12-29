@@ -1,21 +1,28 @@
 import { useState } from "react";
 import { AcknowledgmentPanel } from "./AcknowledgmentPanel";
+import { AttachmentsPanel } from "./AttachmentsPanel";
+import { EmptyNote } from "./LoadStatus";
+import { OwnRequestNote } from "./OwnRequestNote";
 import { formatDate } from "../lib/format";
 import { AcknowledgmentEntityType } from "../types/acknowledgment";
+import { AttachmentEntityType } from "../types/attachment";
 import { LegalAppointmentTypeLabels, type LegalAppointmentDto } from "../types/legalAppointment";
 
 interface LegalAppointmentApprovalQueueProps {
   items: LegalAppointmentDto[];
   isBusy: boolean;
   canManage: boolean;
-  onApprove: (id: string) => void;
-  onReject: (id: string, reason: string) => void;
+  currentEmployeeId: string | undefined;
+  onApprove: (id: string) => Promise<boolean>;
+  /** Resolves to whether it worked. What was typed or drawn stays there if it didn't. */
+  onReject: (id: string, reason: string) => Promise<boolean>;
 }
 
 export function LegalAppointmentApprovalQueue({
   items,
   isBusy,
   canManage,
+  currentEmployeeId,
   onApprove,
   onReject,
 }: LegalAppointmentApprovalQueueProps) {
@@ -27,19 +34,19 @@ export function LegalAppointmentApprovalQueue({
     setReason("");
   }
 
-  function confirmReject(id: string) {
-    onReject(id, reason);
-    setRejectingId(null);
-    setReason("");
+  async function confirmReject(id: string) {
+    if (await onReject(id, reason)) setRejectingId(null);
   }
 
   return (
     <div className="rounded-lg border border-slate-200 bg-white shadow-sm">
       <div className="border-b border-slate-200 px-6 py-4">
-        <h3 className="text-sm font-semibold text-slate-900">Pending my approval (Safety Officer)</h3>
+        <h3 className="text-sm font-semibold text-slate-900">
+          {canManage ? "Pending my approval (Safety Officer)" : "Waiting for a Safety Officer"}
+        </h3>
       </div>
       {items.length === 0 ? (
-        <p className="px-6 py-8 text-center text-sm text-slate-500">Nothing pending approval.</p>
+        <EmptyNote>Nothing pending approval.</EmptyNote>
       ) : (
         <ul className="divide-y divide-slate-100">
           {items.map((item) => (
@@ -53,7 +60,8 @@ export function LegalAppointmentApprovalQueue({
                   </p>
                   <p className="mt-1 text-xs text-slate-500">{item.description}</p>
                 </div>
-                {canManage && (
+                {canManage && item.employeeId === currentEmployeeId && <OwnRequestNote />}
+                {canManage && item.employeeId !== currentEmployeeId && (
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -74,6 +82,15 @@ export function LegalAppointmentApprovalQueue({
                   </div>
                 )}
               </div>
+
+              {canManage && (
+                <AttachmentsPanel
+                  entityType={AttachmentEntityType.LegalAppointment}
+                  entityId={item.id}
+                  canUpload={false}
+                  compact
+                />
+              )}
 
               <AcknowledgmentPanel entityType={AcknowledgmentEntityType.LegalAppointment} entityId={item.id} />
 

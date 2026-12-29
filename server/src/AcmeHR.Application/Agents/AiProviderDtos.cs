@@ -32,7 +32,8 @@ public record AiChatRequest(
 /// itself stays opaque to keep the provider boundary generic.</summary>
 public record AiToolCall(string ToolName, string ArgumentsJson);
 
-public record AiChatResponse(string ReplyText, IReadOnlyList<AiToolCall> ProposedToolCalls);
+/// <param name="IsError">The reply only says that the assistant couldn't answer, such as when it is offline.</param>
+public record AiChatResponse(string ReplyText, IReadOnlyList<AiToolCall> ProposedToolCalls, bool IsError = false);
 
 public record AiSummaryRequest(AiBoardContext Board, DateOnly? SinceDate);
 

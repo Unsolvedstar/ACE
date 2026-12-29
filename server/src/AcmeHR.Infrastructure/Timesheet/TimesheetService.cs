@@ -3,6 +3,7 @@ using AcmeHR.Application.Notifications;
 using AcmeHR.Application.Timesheet;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -10,6 +11,9 @@ namespace AcmeHR.Infrastructure.Timesheet;
 
 public class TimesheetService(ApplicationDbContext dbContext, INotificationService notificationService) : ITimesheetService
 {
+    // The clock of the device that sent the times can run a little ahead of the server's.
+    private static readonly TimeSpan ClockDifference = TimeSpan.FromMinutes(5);
+
     public async Task<Result<TimesheetEntryDto>> ClockInAsync(Guid employeeId, CancellationToken cancellationToken = default)
     {
         var hasOpenEntry = await dbContext.TimesheetEntries
@@ -80,6 +84,12 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
             return Result<TimesheetCorrectionDto>.Failure("Provide at least one corrected time.");
         }
 
+        var latestTime = DateTime.UtcNow + ClockDifference;
+        if (request.RequestedClockInUtc > latestTime || request.RequestedClockOutUtc > latestTime)
+        {
+            return Result<TimesheetCorrectionDto>.Failure("A corrected time can't be in the future.");
+        }
+
         var entry = await dbContext.TimesheetEntries
             .FirstOrDefaultAsync(t => t.Id == request.TimesheetEntryId, cancellationToken);
         if (entry is null)
@@ -92,9 +102,7 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
             return Result<TimesheetCorrectionDto>.Failure("You can only request corrections for your own timesheet entries.");
         }
 
-        var effectiveClockOut = request.RequestedClockOutUtc ?? entry.ClockOutUtc;
-        var effectiveClockIn = request.RequestedClockInUtc ?? entry.ClockInUtc;
-        if (effectiveClockOut is not null && effectiveClockOut <= effectiveClockIn)
+        if (!IsInOrder(request.RequestedClockInUtc ?? entry.ClockInUtc, request.RequestedClockOutUtc ?? entry.ClockOutUtc))
         {
             return Result<TimesheetCorrectionDto>.Failure("Clock-out time must be after clock-in time.");
         }
@@ -144,10 +152,19 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
     public async Task<IReadOnlyList<TimesheetCorrectionDto>> GetPendingCorrectionApprovalsAsync(
         Guid reviewerId, CancellationToken cancellationToken = default)
     {
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null)
+        {
+            return [];
+        }
+
+        // Their own correction is listed too, so that they can see that it's waiting for someone else.
+        var lookedAfter = dbContext.EmployeesLookedAfterBy(reviewer);
         var corrections = await dbContext.TimesheetCorrectionRequests
             .Include(r => r.TimesheetEntry)
             .Include(r => r.Employee)
-            .Where(r => r.Status == TimesheetCorrectionStatus.Pending)
+            .Where(r => r.Status == TimesheetCorrectionStatus.Pending
+                && (r.EmployeeId == reviewerId || lookedAfter.Contains(r.EmployeeId)))
             .OrderBy(r => r.CreatedAtUtc)
             .ToListAsync(cancellationToken);
 
@@ -175,13 +192,32 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
             return Result<TimesheetCorrectionDto>.Failure("This correction request has already been reviewed.");
         }
 
+        if (correction.EmployeeId == reviewerId)
+        {
+            return Result<TimesheetCorrectionDto>.Failure("You cannot review your own timesheet correction.");
+        }
+
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null || !await dbContext.LooksAfterAsync(reviewer, correction.EmployeeId, cancellationToken))
+        {
+            return Result<TimesheetCorrectionDto>.Failure("Only a line manager of this employee's own site can review this request.");
+        }
+
+        // The employee may have clocked out since they asked for this.
+        var entry = correction.TimesheetEntry!;
+        if (review.Approve
+            && !IsInOrder(correction.RequestedClockInUtc ?? entry.ClockInUtc, correction.RequestedClockOutUtc ?? entry.ClockOutUtc))
+        {
+            return Result<TimesheetCorrectionDto>.Failure(
+                "The timesheet entry has changed since, and with this correction its clock-out time would come before its clock-in time.");
+        }
+
         correction.ReviewerId = reviewerId;
         correction.ReviewedAtUtc = DateTime.UtcNow;
         correction.Status = review.Approve ? TimesheetCorrectionStatus.Approved : TimesheetCorrectionStatus.Rejected;
         correction.RejectionReason = review.Approve ? null : review.RejectionReason;
 
         // Capture the pre-correction times for the response before mutating the entry.
-        var entry = correction.TimesheetEntry!;
         var originalClockIn = entry.ClockInUtc;
         var originalClockOut = entry.ClockOutUtc;
 
@@ -204,7 +240,8 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
             review.Approve
                 ? "Your timesheet correction request was approved."
                 : "Your timesheet correction request was rejected.",
-            "/timesheet",
+            // There is no page for timesheets to send them to.
+            link: null,
             cancellationToken);
 
         return Result<TimesheetCorrectionDto>.Success(new TimesheetCorrectionDto(
@@ -223,6 +260,9 @@ public class TimesheetService(ApplicationDbContext dbContext, INotificationServi
             correction.RejectionReason,
             false));
     }
+
+    private static bool IsInOrder(DateTime clockInUtc, DateTime? clockOutUtc) =>
+        clockOutUtc is null || clockOutUtc > clockInUtc;
 
     private static TimesheetEntryDto ToDto(TimesheetEntry entry) => new(
         entry.Id,

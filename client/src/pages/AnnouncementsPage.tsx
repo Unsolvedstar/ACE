@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useState, type FormEvent } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { extractErrorMessage } from "../api/client";
 import { createAnnouncement, getAnnouncements } from "../api/announcements";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { formatDateTime } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole } from "../types/auth";
 import type { AnnouncementDto } from "../types/announcement";
 
@@ -16,18 +18,8 @@ export function AnnouncementsPage() {
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const loadAnnouncements = useCallback(async () => {
-    try {
-      const data = await getAnnouncements();
-      setAnnouncements(data);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    }
-  }, []);
-
-  useEffect(() => {
-    loadAnnouncements();
-  }, [loadAnnouncements]);
+  const load = useCallback(() => getAnnouncements().then(setAnnouncements), []);
+  const page = useLoad(load);
 
   async function handlePublish(event: FormEvent) {
     event.preventDefault();
@@ -37,7 +29,7 @@ export function AnnouncementsPage() {
       await createAnnouncement({ title, body });
       setTitle("");
       setBody("");
-      await loadAnnouncements();
+      await page.reload();
     } catch (err) {
       setError(extractErrorMessage(err));
     } finally {
@@ -46,7 +38,7 @@ export function AnnouncementsPage() {
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       {canPublish && (
         <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
           <h3 className="mb-4 text-sm font-semibold text-slate-900">Post an announcement</h3>
@@ -87,7 +79,7 @@ export function AnnouncementsPage() {
           <h3 className="text-sm font-semibold text-slate-900">Announcements</h3>
         </div>
         {announcements.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No announcements yet.</p>
+          <EmptyNote>No announcements yet.</EmptyNote>
         ) : (
           <ul className="divide-y divide-slate-100">
             {announcements.map((announcement) => (
@@ -102,6 +94,6 @@ export function AnnouncementsPage() {
           </ul>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

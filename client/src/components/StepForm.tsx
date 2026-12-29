@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check } from "lucide-react";
 
 export interface WizardStep {
@@ -10,7 +10,8 @@ export interface WizardStep {
 
 interface StepFormProps {
   steps: WizardStep[];
-  onSubmit: () => void | Promise<void>;
+  /** Return true once everything has been saved and cleared: the form then goes back to its first step. */
+  onSubmit: () => void | Promise<boolean | void>;
   submitLabel: string;
   submittingLabel: string;
   isSubmitting: boolean;
@@ -72,15 +73,27 @@ export function StepForm({
   const [step, setStep] = useState(0);
   const [stepError, setStepError] = useState<string | null>(null);
   const isLastStep = step === steps.length - 1;
+  // On every step, because it can also be about what was saved just before the form was cleared.
+  const message = stepError ?? error;
+  const messageRef = useRef<HTMLParagraphElement>(null);
 
-  function goNext() {
-    const validationError = steps[step].validate?.() ?? null;
-    if (validationError) {
-      setStepError(validationError);
-      return;
+  // The first step can be much shorter than the last one, which may move the message off the screen.
+  useEffect(() => {
+    if (message) messageRef.current?.scrollIntoView({ block: "nearest" });
+  }, [message, step]);
+
+  // Goes to the first of these steps that isn't filled in properly, if there is one.
+  function areValid(from: number, to: number): boolean {
+    for (let i = from; i <= to; i += 1) {
+      const validationError = steps[i].validate?.() ?? null;
+      if (validationError) {
+        setStep(i);
+        setStepError(validationError);
+        return false;
+      }
     }
     setStepError(null);
-    setStep((s) => Math.min(s + 1, steps.length - 1));
+    return true;
   }
 
   function goBack() {
@@ -88,17 +101,19 @@ export function StepForm({
     setStep((s) => Math.max(s - 1, 0));
   }
 
-  function handlePrimaryAction() {
+  async function handlePrimaryAction() {
     if (!isLastStep) {
-      goNext();
-    } else {
-      void onSubmit();
+      if (areValid(step, step)) setStep(step + 1);
+      return;
     }
+    // The Enter key gets here even while the button is disabled.
+    if (isSubmitting || submitDisabled) return;
+    if (areValid(0, step) && (await onSubmit())) setStep(0);
   }
 
   function handleFormSubmit(event: FormEvent) {
     event.preventDefault();
-    handlePrimaryAction();
+    void handlePrimaryAction();
   }
 
   return (
@@ -134,8 +149,11 @@ export function StepForm({
 
       {steps[step].content}
 
-      {stepError && <p className={`text-sm ${t.error}`}>{stepError}</p>}
-      {isLastStep && error && <p className={`text-sm ${t.error}`}>{error}</p>}
+      {message && (
+        <p ref={messageRef} role="alert" className={`scroll-mb-28 scroll-mt-4 text-sm ${t.error}`}>
+          {message}
+        </p>
+      )}
 
       <div className="mt-1 flex items-center gap-2">
         {step > 0 && (
@@ -145,7 +163,7 @@ export function StepForm({
         )}
         <button
           type="button"
-          onClick={handlePrimaryAction}
+          onClick={() => void handlePrimaryAction()}
           disabled={isLastStep && (isSubmitting || submitDisabled)}
           className={`w-fit rounded-md px-4 py-2 text-sm font-medium disabled:opacity-50 ${t.primaryButton}`}
         >

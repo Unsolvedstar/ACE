@@ -7,14 +7,19 @@ import {
   markAllNotificationsAsRead,
   markNotificationAsRead,
 } from "../api/notifications";
+import { extractErrorMessage } from "../api/client";
 import { formatDateTime } from "../lib/format";
 import { playNotificationSound } from "../lib/notificationSound";
+import { useLoad } from "../lib/useLoad";
 import type { NotificationDto } from "../types/notification";
+import { EmptyNote, LoadStatus } from "./LoadStatus";
+import { useToast } from "./ToastProvider";
 
 const POLL_INTERVAL_MS = 30_000;
 
 export function NotificationBell() {
   const navigate = useNavigate();
+  const { showError } = useToast();
   const [unreadCount, setUnreadCount] = useState(0);
   const [notifications, setNotifications] = useState<NotificationDto[]>([]);
   const [isOpen, setIsOpen] = useState(false);
@@ -52,24 +57,15 @@ export function NotificationBell() {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  async function toggleOpen() {
-    const next = !isOpen;
-    setIsOpen(next);
-    if (next) {
-      try {
-        setNotifications(await getMyNotifications());
-      } catch {
-        // Leave the previous list in place on failure.
-      }
-    }
-  }
+  const load = useCallback(async () => setNotifications(await getMyNotifications()), []);
+  const list = useLoad(load, isOpen);
 
   async function handleNotificationClick(notification: NotificationDto) {
     if (!notification.isRead) {
       try {
         await markNotificationAsRead(notification.id);
         setNotifications((prev) => prev.map((n) => (n.id === notification.id ? { ...n, isRead: true } : n)));
-        setUnreadCount((prev) => Math.max(0, prev - 1));
+        void refreshCount();
       } catch {
         // Non-fatal — still navigate even if marking as read failed.
       }
@@ -84,9 +80,9 @@ export function NotificationBell() {
     try {
       await markAllNotificationsAsRead();
       setNotifications((prev) => prev.map((n) => ({ ...n, isRead: true })));
-      setUnreadCount(0);
-    } catch {
-      // Non-fatal
+      void refreshCount();
+    } catch (err) {
+      showError(extractErrorMessage(err));
     }
   }
 
@@ -94,7 +90,7 @@ export function NotificationBell() {
     <div ref={containerRef} className="relative">
       <button
         type="button"
-        onClick={toggleOpen}
+        onClick={() => setIsOpen(!isOpen)}
         className="relative flex h-10 w-10 items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-700"
         aria-label="Notifications"
       >
@@ -116,9 +112,9 @@ export function NotificationBell() {
               </button>
             )}
           </div>
-          <div className="max-h-96 overflow-y-auto">
+          <LoadStatus state={list} className="max-h-96 overflow-y-auto">
             {notifications.length === 0 ? (
-              <p className="px-4 py-8 text-center text-sm text-slate-500">No notifications yet.</p>
+              <EmptyNote className="px-4 py-8 text-center text-sm text-slate-500">No notifications yet.</EmptyNote>
             ) : (
               <ul className="divide-y divide-slate-100">
                 {notifications.map((notification) => (
@@ -139,7 +135,7 @@ export function NotificationBell() {
                 ))}
               </ul>
             )}
-          </div>
+          </LoadStatus>
         </div>
       )}
     </div>

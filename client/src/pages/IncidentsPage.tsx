@@ -1,16 +1,21 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { extractErrorMessage } from "../api/client";
 import { getAllIncidentReports, getMyIncidentReports, submitIncidentReport, updateIncidentStatus } from "../api/incidents";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
+import { IncidentReviewHistory } from "../components/IncidentReviewHistory";
 import { IncidentReviewQueue } from "../components/IncidentReviewQueue";
 import { IncidentSeverityBadge } from "../components/IncidentSeverityBadge";
 import { IncidentStatusBadge } from "../components/IncidentStatusBadge";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
 import { formatDateTime } from "../lib/format";
+import { useAction } from "../lib/useAction";
+import { useLoad } from "../lib/useLoad";
 import { AttachmentEntityType } from "../types/attachment";
 import { EmployeeRole } from "../types/auth";
-import { IncidentSeverity, IncidentSeverityLabels, IncidentStatus, type IncidentReportDto } from "../types/incident";
+import { IncidentSeverity, IncidentSeverityLabels, type IncidentReportDto } from "../types/incident";
 
 interface IncidentForm {
   title: string;
@@ -33,6 +38,7 @@ function initialForm(): IncidentForm {
 
 export function IncidentsPage() {
   const { session } = useAuth();
+  const { showSuccess } = useToast();
   const canReview = session
     ? ([EmployeeRole.SafetyOfficer, EmployeeRole.HR, EmployeeRole.Executive] as EmployeeRole[]).includes(session.role)
     : false;
@@ -42,23 +48,16 @@ export function IncidentsPage() {
   const [form, setForm] = useState(initialForm());
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isBusy, setIsBusy] = useState(false);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const requests: Promise<unknown>[] = [getMyIncidentReports().then(setMyReports)];
-      if (canReview) {
-        requests.push(getAllIncidentReports().then(setAllReports));
-      }
-      await Promise.all(requests);
-    } catch (err) {
-      setError(extractErrorMessage(err));
+  const load = useCallback(async () => {
+    const requests: Promise<unknown>[] = [getMyIncidentReports().then(setMyReports)];
+    if (canReview) {
+      requests.push(getAllIncidentReports().then(setAllReports));
     }
+    await Promise.all(requests);
   }, [canReview]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  const page = useLoad(load);
+  const { isBusy, act } = useAction(page.reload);
 
   async function handleSubmit() {
     setError(null);
@@ -72,30 +71,21 @@ export function IncidentsPage() {
         occurredAtUtc: new Date(form.occurredAt).toISOString(),
       });
       setForm(initialForm());
-      await loadAll();
+      showSuccess("Your report was submitted.");
+      await page.reload();
+      return true;
     } catch (err) {
       setError(extractErrorMessage(err));
+      return false;
     } finally {
       setIsSubmitting(false);
-    }
-  }
-
-  async function handleAdvance(id: string, status: IncidentStatus, reviewNotes: string) {
-    setIsBusy(true);
-    try {
-      await updateIncidentStatus(id, { status, reviewNotes: reviewNotes || undefined });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsBusy(false);
     }
   }
 
   const steps: WizardStep[] = [
     {
       title: "What happened",
-      validate: () => (!form.title || !form.location ? "Please fill in all fields." : null),
+      validate: () => (!form.title || !form.location || !form.occurredAt ? "Please fill in all fields." : null),
       content: (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-sm text-slate-700 sm:col-span-2">
@@ -159,8 +149,17 @@ export function IncidentsPage() {
   ];
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
-      {canReview && <IncidentReviewQueue items={allReports} isBusy={isBusy} canManage={canReview} onAdvance={handleAdvance} />}
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
+      {canReview && (
+        <IncidentReviewQueue
+          items={allReports}
+          isBusy={isBusy}
+          canManage={canReview}
+          onAdvance={(id, status, reviewNotes) =>
+            act(() => updateIncidentStatus(id, { status, reviewNotes: reviewNotes || undefined }))
+          }
+        />
+      )}
 
       <div className="rounded-lg border border-slate-200 bg-white p-6 shadow-sm">
         <h3 className="mb-4 text-sm font-semibold text-slate-900">Report an incident or near miss</h3>
@@ -179,7 +178,7 @@ export function IncidentsPage() {
           <h3 className="text-sm font-semibold text-slate-900">My reports</h3>
         </div>
         {myReports.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No incidents reported yet.</p>
+          <EmptyNote>No incidents reported yet.</EmptyNote>
         ) : (
           <ul className="divide-y divide-slate-100">
             {myReports.map((report) => (
@@ -192,17 +191,13 @@ export function IncidentsPage() {
                 <p className="mt-1 text-xs text-slate-500">
                   {report.location} · {formatDateTime(report.occurredAtUtc)}
                 </p>
-                {report.reviewNotes && (
-                  <p className="mt-1.5 text-xs text-slate-500">
-                    <span className="font-medium">Review notes:</span> {report.reviewNotes}
-                  </p>
-                )}
+                <IncidentReviewHistory steps={report.reviewHistory} />
                 <AttachmentsPanel entityType={AttachmentEntityType.IncidentReport} entityId={report.id} canUpload compact />
               </li>
             ))}
           </ul>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

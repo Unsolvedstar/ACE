@@ -14,7 +14,7 @@ public class AgentMessageConfiguration : IEntityTypeConfiguration<AgentMessage>
 
         builder.Property(m => m.Content)
             .IsRequired()
-            .HasMaxLength(4000);
+            .HasMaxLength(AgentMessage.MaxContentLength);
 
         builder.Property(m => m.Role)
             .HasConversion<string>()

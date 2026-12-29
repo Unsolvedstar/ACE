@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { CheckCircle2 } from "lucide-react";
 import { useAuth } from "../auth/AuthContext";
-import { extractErrorMessage } from "../api/client";
+import { extractErrorMessage, isRefusal } from "../api/client";
 import { acknowledge, getAcknowledgmentsForEntity } from "../api/acknowledgments";
+import { RetryNote } from "./LoadStatus";
 import { useToast } from "./ToastProvider";
 import { formatDateTime } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 import { EmployeeRole } from "../types/auth";
 import type { AcknowledgmentDto, AcknowledgmentEntityType } from "../types/acknowledgment";
 
@@ -25,24 +27,21 @@ export function AcknowledgmentPanel({ entityType, entityId, compact = false }: A
 
   const load = useCallback(async () => {
     try {
-      const data = await getAcknowledgmentsForEntity(entityType, entityId);
-      setAcknowledgments(data);
-    } catch {
+      setAcknowledgments(await getAcknowledgmentsForEntity(entityType, entityId));
+    } catch (err) {
       // A 400 here means the viewer isn't authorized to see this record's acknowledgments
       // (e.g. a plain Employee) — hide the panel entirely rather than show a confusing error.
+      if (!isRefusal(err)) throw err;
       setVisible(false);
     }
   }, [entityType, entityId]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
+  const { status, error, reload } = useLoad(load);
 
   async function handleAcknowledge() {
     setIsAcknowledging(true);
     try {
       await acknowledge(entityType, entityId);
-      await load();
+      await reload();
     } catch (err) {
       showError(extractErrorMessage(err));
     } finally {
@@ -50,7 +49,8 @@ export function AcknowledgmentPanel({ entityType, entityId, compact = false }: A
     }
   }
 
-  if (!visible) return null;
+  if (!visible || status === "loading") return null;
+  if (error) return <RetryNote onRetry={reload}>The acknowledgments couldn't be loaded.</RetryNote>;
 
   const hasAcknowledged = acknowledgments.some((a) => a.employeeId === session?.employeeId);
 

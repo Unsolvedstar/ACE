@@ -11,6 +11,12 @@ public record SubmitIncidentReportRequest(
 
 public record UpdateIncidentStatusRequest(IncidentStatus Status, string? ReviewNotes);
 
+public record IncidentReviewStepDto(
+    IncidentStatus Status,
+    string ReviewerName,
+    DateTime ReviewedAtUtc,
+    string? Notes);
+
 public record IncidentReportDto(
     Guid Id,
     Guid EmployeeId,
@@ -23,4 +29,5 @@ public record IncidentReportDto(
     IncidentStatus Status,
     DateTime CreatedAtUtc,
     DateTime? ReviewedAtUtc,
-    string? ReviewNotes);
+    string? ReviewNotes,
+    IReadOnlyList<IncidentReviewStepDto> ReviewHistory);

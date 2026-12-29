@@ -3,6 +3,7 @@ using AcmeHR.Application.Notifications;
 using AcmeHR.Application.WorkShift;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -50,9 +51,22 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
     public async Task<IReadOnlyList<ShiftChangeRequestDto>> GetPendingLineManagerApprovalsAsync(
         Guid reviewerId, CancellationToken cancellationToken = default)
     {
-        var entities = await GetEntitiesByStatusAsync(ShiftRequestStatus.PendingLineManagerApproval, cancellationToken);
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null)
+        {
+            return [];
+        }
 
-        // Direct reports surface first; every other pending request still follows as a site-wide fallback.
+        // Their own request is listed too, so that they can see that it's waiting for someone else.
+        var lookedAfter = dbContext.EmployeesLookedAfterBy(reviewer);
+        var entities = await dbContext.ShiftChangeRequests
+            .Include(r => r.Employee)
+            .Where(r => r.Status == ShiftRequestStatus.PendingLineManagerApproval
+                && (r.EmployeeId == reviewerId || lookedAfter.Contains(r.EmployeeId)))
+            .OrderBy(r => r.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
+        // Direct reports surface first; the other requests from their site follow.
         return entities
             .Select(r => ToDto(r, r.Employee!.FullName, r.Employee.ManagerId == reviewerId))
             .OrderByDescending(dto => dto.IsDirectReport)
@@ -62,7 +76,12 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
     public async Task<IReadOnlyList<ShiftChangeRequestDto>> GetPendingHRApprovalsAsync(
         CancellationToken cancellationToken = default)
     {
-        var entities = await GetEntitiesByStatusAsync(ShiftRequestStatus.PendingHRApproval, cancellationToken);
+        var entities = await dbContext.ShiftChangeRequests
+            .Include(r => r.Employee)
+            .Where(r => r.Status == ShiftRequestStatus.PendingHRApproval)
+            .OrderBy(r => r.CreatedAtUtc)
+            .ToListAsync(cancellationToken);
+
         return entities.Select(r => ToDto(r, r.Employee!.FullName)).ToList();
     }
 
@@ -81,6 +100,17 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
         if (entity.Status != ShiftRequestStatus.PendingLineManagerApproval)
         {
             return Result<ShiftChangeRequestDto>.Failure("This request is no longer awaiting line manager approval.");
+        }
+
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<ShiftChangeRequestDto>.Failure("You cannot review your own shift change request.");
+        }
+
+        var reviewer = await dbContext.Employees.FindAsync([reviewerId], cancellationToken);
+        if (reviewer is null || !await dbContext.LooksAfterAsync(reviewer, entity.EmployeeId, cancellationToken))
+        {
+            return Result<ShiftChangeRequestDto>.Failure("Only a line manager of this employee's own site can review this request.");
         }
 
         entity.LineManagerReviewerId = reviewerId;
@@ -118,6 +148,11 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
             return Result<ShiftChangeRequestDto>.Failure("This request is no longer awaiting HR approval.");
         }
 
+        if (entity.EmployeeId == reviewerId)
+        {
+            return Result<ShiftChangeRequestDto>.Failure("You cannot review your own shift change request.");
+        }
+
         entity.HRReviewerId = reviewerId;
         entity.HRReviewedAtUtc = DateTime.UtcNow;
         entity.Status = review.Approve ? ShiftRequestStatus.Approved : ShiftRequestStatus.Rejected;
@@ -134,16 +169,6 @@ public class WorkShiftService(ApplicationDbContext dbContext, INotificationServi
             cancellationToken);
 
         return Result<ShiftChangeRequestDto>.Success(ToDto(entity, entity.Employee!.FullName));
-    }
-
-    private async Task<List<ShiftChangeRequest>> GetEntitiesByStatusAsync(
-        ShiftRequestStatus status, CancellationToken cancellationToken)
-    {
-        return await dbContext.ShiftChangeRequests
-            .Include(r => r.Employee)
-            .Where(r => r.Status == status)
-            .OrderBy(r => r.CreatedAtUtc)
-            .ToListAsync(cancellationToken);
     }
 
     private static ShiftChangeRequestDto ToDto(ShiftChangeRequest entity, string employeeName, bool isDirectReport = false) => new(

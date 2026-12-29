@@ -1,6 +1,8 @@
 using AcmeHR.Application.Common;
 using AcmeHR.Application.Employees;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Auth;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Identity;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
@@ -53,12 +55,15 @@ public class EmployeeDirectoryService(ApplicationDbContext dbContext, UserManage
 
         var totalCount = await joined.CountAsync(cancellationToken);
 
-        var page = Math.Max(query.Page, 1);
+        var page = Math.Clamp(query.Page, 1, 1_000_000);
         var pageSize = Math.Clamp(query.PageSize, 1, 1000);
 
         var pageRows = await joined
             .OrderBy(x => x.Employee.FirstName)
             .ThenBy(x => x.Employee.LastName)
+            // Two people can have the same name. Without this, one of them could be on two pages, and the
+            // other on none.
+            .ThenBy(x => x.Employee.Id)
             .Skip((page - 1) * pageSize)
             .Take(pageSize)
             .ToListAsync(cancellationToken);
@@ -87,7 +92,17 @@ public class EmployeeDirectoryService(ApplicationDbContext dbContext, UserManage
         }
 
         employee.IsActive = request.IsActive;
-        await dbContext.SaveChangesAsync(cancellationToken);
+
+        if (request.IsActive)
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        else
+        {
+            // Without this, a session on an old phone would start working again if they were ever
+            // reactivated.
+            await dbContext.EndSessionsAsync(employee.UserId, exceptRefreshToken: null, cancellationToken);
+        }
 
         var email = await dbContext.Users
             .Where(u => u.Id == employee.UserId)
@@ -183,7 +198,7 @@ public class EmployeeDirectoryService(ApplicationDbContext dbContext, UserManage
             from e in dbContext.Employees
                 .Include(e => e.Site)
                 .Include(e => e.Manager)
-                .Where(e => e.ManagerId == managerId)
+                .Where(e => e.ManagerId == managerId && e.IsActive)
             join u in dbContext.Users on e.UserId equals u.Id into userGroup
             from u in userGroup.DefaultIfEmpty()
             select new { Employee = e, Email = u != null ? (u.Email ?? string.Empty) : string.Empty };
@@ -218,8 +233,7 @@ public class EmployeeDirectoryService(ApplicationDbContext dbContext, UserManage
         }
         else
         {
-            var manager = await dbContext.Employees
-                .FirstOrDefaultAsync(e => e.EmployeeNumber == request.ManagerEmployeeNumber, cancellationToken);
+            var manager = await dbContext.Employees.FindByNumberAsync(request.ManagerEmployeeNumber, cancellationToken);
             if (manager is null)
             {
                 return Result<EmployeeSummaryDto>.Failure(
@@ -229,6 +243,11 @@ public class EmployeeDirectoryService(ApplicationDbContext dbContext, UserManage
             if (manager.Id == employeeId)
             {
                 return Result<EmployeeSummaryDto>.Failure("An employee cannot be their own manager.");
+            }
+
+            if (!manager.IsActive)
+            {
+                return Result<EmployeeSummaryDto>.Failure($"The account of {manager.FullName} has been deactivated.");
             }
 
             employee.ManagerId = manager.Id;

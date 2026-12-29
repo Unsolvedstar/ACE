@@ -54,8 +54,9 @@ export function SiteSafetyRiskPanel({ sites }: SiteSafetyRiskPanelProps) {
         </h3>
         <p className="mt-1 text-xs text-slate-500">
           A transparent risk score (0–100) per site from incident rate, PPE issuance backlog, and certificate expiry
-          gaps — each measured relative to the average across your own sites, plus a 30-day incident trend. Not a
-          black-box prediction: every factor behind a score is listed below it.
+          gaps — each measured relative to the average across your own sites, or on its own scale while only one site
+          has anything to compare, plus a 30-day incident trend. Not a black-box prediction: every factor behind a
+          score is listed below it.
         </p>
       </div>
 

@@ -59,10 +59,13 @@ public class AgentActionService(ApplicationDbContext dbContext, AgentToolDispatc
             return Result<AgentActionAuditDto>.Failure("This action has already been decided.");
         }
 
+        // If someone else decides at the same moment, saving that fails, and what was done here is undone.
+        await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
         await toolDispatcher.ExecuteAsync(audit, cancellationToken);
         audit.DecidedByEmployeeId = approverId;
         audit.DecidedAtUtc = DateTime.UtcNow;
         await dbContext.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
 
         var decidedBy = await dbContext.Employees.FindAsync([approverId], cancellationToken);
         return Result<AgentActionAuditDto>.Success(ToDto(audit, decidedBy));

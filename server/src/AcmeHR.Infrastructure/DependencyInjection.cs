@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using System.Security.Claims;
 using System.Text;
 using AcmeHR.Application.Account;
 using AcmeHR.Application.Acknowledgments;
@@ -31,6 +32,7 @@ using AcmeHR.Infrastructure.Auth;
 using AcmeHR.Infrastructure.Identity;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -60,24 +62,29 @@ public static class DependencyInjection
     public static IServiceCollection AddInfrastructure(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddDbContext<ApplicationDbContext>(options =>
-            options.UseNpgsql(configuration.GetConnectionString("Default")));
+            options.UseNpgsql(DatabaseAddress.ToConnectionString(configuration.GetConnectionString("Default"))));
 
         services
             .AddIdentityCore<AppUser>(options =>
             {
                 options.Password.RequiredLength = 8;
                 options.User.RequireUniqueEmail = true;
+                // A user name is an email address here, and those can have more characters, as in o'neil@example.com.
+                options.User.AllowedUserNameCharacters += "!#$%&'*/=?^`{|}~";
                 options.Lockout.MaxFailedAccessAttempts = 5;
                 options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(15);
                 options.Lockout.AllowedForNewUsers = true;
             })
             .AddRoles<IdentityRole<Guid>>()
             .AddEntityFrameworkStores<ApplicationDbContext>()
+            .AddErrorDescriber<AccountErrorDescriber>()
             .AddDefaultTokenProviders();
 
         services.Configure<JwtSettings>(configuration.GetSection(JwtSettings.SectionName));
+        services.Configure<EmailSettings>(configuration.GetSection(EmailSettings.SectionName));
         services.Configure<Attachments.FileStorageSettings>(configuration.GetSection(Attachments.FileStorageSettings.SectionName));
         services.Configure<Agents.AiProviderSettings>(configuration.GetSection(Agents.AiProviderSettings.SectionName));
+        services.Configure<Workflows.WorkflowSettings>(configuration.GetSection(Workflows.WorkflowSettings.SectionName));
 
         var jwtSettings = configuration.GetSection(JwtSettings.SectionName).Get<JwtSettings>() ?? new JwtSettings();
 
@@ -113,7 +120,8 @@ public static class DependencyInjection
                             context.Token = accessToken;
                         }
                         return Task.CompletedTask;
-                    }
+                    },
+                    OnTokenValidated = RejectOutdatedTokenAsync
                 };
             });
 
@@ -121,6 +129,7 @@ public static class DependencyInjection
 
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
         services.AddScoped<IAuthService, AuthService>();
+        services.AddSingleton<IPasswordResetMailer, PasswordResetMailer>();
         services.AddScoped<IAnnouncementService, Announcements.AnnouncementService>();
         services.AddScoped<IAccountService, Account.AccountService>();
         services.AddScoped<ICertificateService, Certificates.CertificateService>();
@@ -193,19 +202,47 @@ public static class DependencyInjection
             services.AddSingleton<IFileStorage, Attachments.LocalFileStorage>();
         }
 
-        services.AddHttpClient<IWebhookSender, Workflows.WebhookSender>((sp, client) =>
-        {
-            client.Timeout = TimeSpan.FromSeconds(15);
-        });
+        services.AddHttpClient<IWebhookSender, Workflows.WebhookSender>(client => client.Timeout = Workflows.WebhookSender.Timeout)
+            .ConfigurePrimaryHttpMessageHandler(sp => Workflows.WebhookSender.CreateHandler(
+                sp.GetRequiredService<IOptions<Workflows.WorkflowSettings>>().Value));
 
-        // No credential vault in this pass - only per-node webhook URLs/headers need protecting
-        // at rest (see WorkflowGraphSecretProtector), and Data Protection is the built-in way to
-        // do that without a new dependency.
-        services.AddDataProtection();
+        // Protects the addresses and headers of webhooks (see WorkflowGraphSecretProtector) and the links to
+        // reset a password. The keys are kept in the database: next to the app they would be gone after every
+        // redeploy, and nothing that was protected with them could be read any more.
+        services.AddDataProtection()
+            .SetApplicationName("AcmeHR")
+            .PersistKeysToDbContext<ApplicationDbContext>();
 
         services.AddHostedService<Auth.RefreshTokenCleanupService>();
         services.AddHostedService<Workflows.WorkflowExecutionWorker>();
 
         return services;
+    }
+
+    // An access token stays valid for up to an hour. Without this check, someone could carry on with theirs
+    // after HR deactivated them or gave them another role, and so could whoever knew their old password. The
+    // apps answer this by renewing the session, which only works if it hasn't ended.
+    private static async Task RejectOutdatedTokenAsync(TokenValidatedContext context)
+    {
+        var dbContext = context.HttpContext.RequestServices.GetRequiredService<ApplicationDbContext>();
+        var principal = context.Principal!;
+
+        var account = Guid.TryParse(principal.FindFirstValue("employeeId"), out var employeeId)
+            ? await dbContext.Employees
+                .Where(e => e.Id == employeeId && e.IsActive)
+                .Select(e => new
+                {
+                    e.Role,
+                    SecurityStamp = dbContext.Users.Where(u => u.Id == e.UserId).Select(u => u.SecurityStamp).FirstOrDefault(),
+                })
+                .FirstOrDefaultAsync(context.HttpContext.RequestAborted)
+            : null;
+
+        if (account is null
+            || !principal.IsInRole(account.Role.ToString())
+            || principal.FindFirstValue(JwtTokenGenerator.StampClaim) != JwtTokenGenerator.HashStamp(account.SecurityStamp))
+        {
+            context.Fail("This access token is out of date.");
+        }
     }
 }

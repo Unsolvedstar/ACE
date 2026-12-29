@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Link, Outlet, useLocation } from "react-router-dom";
-import { Siren } from "lucide-react";
+import { Outlet, useLocation } from "react-router-dom";
 import { Dock } from "./Dock";
 import { Launcher } from "./Launcher";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { NotificationBell } from "../NotificationBell";
 import { MailDropdown } from "../MailDropdown";
 import { PolicyAcknowledgmentPopup } from "../PolicyAcknowledgmentPopup";
@@ -43,20 +43,14 @@ export function AppShell() {
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-3">
           <MailDropdown />
           <NotificationBell />
-          <Link
-            to="/emergency"
-            aria-label="Emergency SOS"
-            className="sos-pulse flex h-10 w-10 items-center justify-center gap-1.5 rounded-full bg-red-600 text-xs font-semibold text-white shadow-sm hover:bg-red-500 sm:w-auto sm:px-3.5"
-          >
-            <Siren className="h-4 w-4" />
-            <span className="hidden sm:inline">SOS</span>
-          </Link>
           <ProfileDropdown />
         </div>
       </header>
       {/* Bottom padding keeps content clear of the floating dock. */}
       <main className="flex-1 overflow-y-auto px-4 pb-28 pt-3 sm:px-8 sm:pt-4">
-        <Outlet />
+        <ErrorBoundary resetKey={location.pathname}>
+          <Outlet />
+        </ErrorBoundary>
       </main>
       <Dock onOpenLauncher={() => setLauncherOpen(true)} />
       <Launcher open={launcherOpen} onClose={() => setLauncherOpen(false)} />

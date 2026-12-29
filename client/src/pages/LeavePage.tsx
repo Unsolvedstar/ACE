@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { getSignature } from "../api/account";
-import { uploadAttachment } from "../api/attachments";
+import { attachToSaved } from "../api/attachments";
 import { extractErrorMessage } from "../api/client";
 import {
   downloadSignedLeaveDocument,
@@ -12,11 +12,16 @@ import {
   lineManagerReview,
   submitLeaveRequest,
 } from "../api/leave";
+import { AttachmentInput, type AttachmentInputHandle } from "../components/AttachmentInput";
 import { AttachmentsPanel } from "../components/AttachmentsPanel";
 import { LeaveApprovalQueue } from "../components/LeaveApprovalQueue";
 import { LeaveStatusBadge } from "../components/LeaveStatusBadge";
+import { EmptyNote, LoadStatus } from "../components/LoadStatus";
 import { StepForm, type WizardStep } from "../components/StepForm";
+import { useToast } from "../components/ToastProvider";
 import { formatDate, formatDateTime } from "../lib/format";
+import { useAction } from "../lib/useAction";
+import { useLoad } from "../lib/useLoad";
 import { AttachmentEntityType } from "../types/attachment";
 import { EmployeeRole } from "../types/auth";
 import {
@@ -46,6 +51,7 @@ const initialForm: LeaveRequestForm = {
 
 export function LeavePage() {
   const { session } = useAuth();
+  const { showSuccess, showError } = useToast();
   const isLineManager = session?.role === EmployeeRole.LineManager;
   const isHR = session?.role === EmployeeRole.HR;
 
@@ -56,24 +62,17 @@ export function LeavePage() {
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isReviewing, setIsReviewing] = useState(false);
   const [hasSavedSignature, setHasSavedSignature] = useState(true);
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<AttachmentInputHandle>(null);
 
-  const loadAll = useCallback(async () => {
-    try {
-      const requests: Promise<unknown>[] = [getMyLeaveRequests().then(setMyRequests)];
-      if (isLineManager) requests.push(getPendingLineManagerApprovals().then(setLineManagerQueue));
-      if (isHR) requests.push(getPendingHRApprovals().then(setHrQueue));
-      await Promise.all(requests);
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    }
+  const load = useCallback(async () => {
+    const requests: Promise<unknown>[] = [getMyLeaveRequests().then(setMyRequests)];
+    if (isLineManager) requests.push(getPendingLineManagerApprovals().then(setLineManagerQueue));
+    if (isHR) requests.push(getPendingHRApprovals().then(setHrQueue));
+    await Promise.all(requests);
   }, [isLineManager, isHR]);
-
-  useEffect(() => {
-    loadAll();
-  }, [loadAll]);
+  const page = useLoad(load);
+  const { isBusy: isReviewing, act } = useAction(page.reload);
 
   useEffect(() => {
     getSignature()
@@ -88,23 +87,22 @@ export function LeavePage() {
     setIsSubmitting(true);
     try {
       const request = await submitLeaveRequest(form);
-      if (attachmentFile) {
-        try {
-          await uploadAttachment(AttachmentEntityType.LeaveRequest, request.id, attachmentFile);
-        } catch (err) {
-          setError(
-            `The leave request was submitted, but the attachment failed to upload: ${extractErrorMessage(err)}. Attach it below.`,
-          );
-          await loadAll();
-          return;
-        }
-      }
+      const problem = await attachToSaved(
+        "Your leave request was submitted",
+        AttachmentEntityType.LeaveRequest,
+        request.id,
+        attachmentFile,
+      );
       setForm(initialForm);
       setAttachmentFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = "";
-      await loadAll();
+      fileInputRef.current?.clear();
+      setError(problem);
+      if (!problem) showSuccess("Your leave request was submitted.");
+      await page.reload();
+      return true;
     } catch (err) {
       setError(extractErrorMessage(err));
+      return false;
     } finally {
       setIsSubmitting(false);
     }
@@ -187,13 +185,7 @@ export function LeavePage() {
 
           <label className="flex flex-col gap-1 text-sm text-slate-700 sm:col-span-2">
             Attachment (optional{LEAVE_TYPES_REQUIRING_CERTIFICATE.includes(form.leaveType) ? " — medical certificate" : ""})
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="application/pdf,image/jpeg,image/png"
-              onChange={(e) => setAttachmentFile(e.target.files?.[0] ?? null)}
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm file:mr-2 file:rounded file:border-0 file:bg-slate-100 file:px-2 file:py-1 file:text-xs file:font-medium file:text-slate-700 focus:border-gold-500 focus:outline-none focus:ring-2 focus:ring-gold-500/15"
-            />
+            <AttachmentInput ref={fileInputRef} file={attachmentFile} onSelect={setAttachmentFile} />
           </label>
 
           <p className="text-xs text-slate-500 sm:col-span-2">
@@ -205,74 +197,36 @@ export function LeavePage() {
     },
   ];
 
-  async function handleLineManagerApprove(id: string, signaturePngBase64?: string) {
-    setIsReviewing(true);
-    try {
-      await lineManagerReview(id, { approve: true, signaturePngBase64 });
+  function handleApprove(review: typeof lineManagerReview, id: string, signaturePngBase64?: string) {
+    return act(async () => {
+      await review(id, { approve: true, signaturePngBase64 });
       setHasSavedSignature(true);
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
+    });
   }
 
-  async function handleLineManagerReject(id: string, reason: string) {
-    setIsReviewing(true);
-    try {
-      await lineManagerReview(id, { approve: false, rejectionReason: reason || undefined });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
-  }
-
-  async function handleHRApprove(id: string, signaturePngBase64?: string) {
-    setIsReviewing(true);
-    try {
-      await hrReview(id, { approve: true, signaturePngBase64 });
-      setHasSavedSignature(true);
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
-  }
-
-  async function handleHRReject(id: string, reason: string) {
-    setIsReviewing(true);
-    try {
-      await hrReview(id, { approve: false, rejectionReason: reason || undefined });
-      await loadAll();
-    } catch (err) {
-      setError(extractErrorMessage(err));
-    } finally {
-      setIsReviewing(false);
-    }
+  function handleReject(review: typeof lineManagerReview, id: string, reason: string) {
+    return act(() => review(id, { approve: false, rejectionReason: reason || undefined }));
   }
 
   async function handleDownloadSignedDocument(request: LeaveRequestDto) {
     try {
       await downloadSignedLeaveDocument(request.id, `leave-request-${request.employeeName}-${request.startDate}.pdf`);
     } catch (err) {
-      setError(extractErrorMessage(err));
+      showError(extractErrorMessage(err));
     }
   }
 
   return (
-    <div className="stagger-children flex flex-col gap-6">
+    <LoadStatus state={page} className="stagger-children flex flex-col gap-6">
       {isLineManager && (
         <LeaveApprovalQueue
           title="Pending my approval (Line Manager)"
           items={lineManagerQueue}
           isBusy={isReviewing}
           hasSavedSignature={hasSavedSignature}
-          onApprove={handleLineManagerApprove}
-          onReject={handleLineManagerReject}
+          currentEmployeeId={session?.employeeId}
+          onApprove={(id, signature) => handleApprove(lineManagerReview, id, signature)}
+          onReject={(id, reason) => handleReject(lineManagerReview, id, reason)}
         />
       )}
 
@@ -282,8 +236,9 @@ export function LeavePage() {
           items={hrQueue}
           isBusy={isReviewing}
           hasSavedSignature={hasSavedSignature}
-          onApprove={handleHRApprove}
-          onReject={handleHRReject}
+          currentEmployeeId={session?.employeeId}
+          onApprove={(id, signature) => handleApprove(hrReview, id, signature)}
+          onReject={(id, reason) => handleReject(hrReview, id, reason)}
         />
       )}
 
@@ -304,7 +259,7 @@ export function LeavePage() {
           <h3 className="text-sm font-semibold text-slate-900">My requests</h3>
         </div>
         {myRequests.length === 0 ? (
-          <p className="px-6 py-8 text-center text-sm text-slate-500">No leave requests yet.</p>
+          <EmptyNote>No leave requests yet.</EmptyNote>
         ) : (
           <ul className="divide-y divide-slate-100">
             {myRequests.map((request) => (
@@ -343,6 +298,6 @@ export function LeavePage() {
           </ul>
         )}
       </div>
-    </div>
+    </LoadStatus>
   );
 }

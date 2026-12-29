@@ -1,21 +1,27 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using AcmeHR.Application.Attachments;
 using AcmeHR.Application.Common;
 using AcmeHR.Domain.Entities;
 using AcmeHR.Domain.Enums;
+using AcmeHR.Infrastructure.Common;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace AcmeHR.Infrastructure.Attachments;
 
-public class AttachmentService(ApplicationDbContext dbContext, IFileStorage fileStorage) : IAttachmentService
+public class AttachmentService(
+    ApplicationDbContext dbContext, IFileStorage fileStorage, ILogger<AttachmentService> logger) : IAttachmentService
 {
     private const long MaxFileSizeBytes = 10 * 1024 * 1024;
 
-    private static readonly HashSet<string> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
+    // The types that are allowed, with the extension their files are stored under.
+    private static readonly Dictionary<string, string> AllowedContentTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "application/pdf",
-        "image/jpeg",
-        "image/png",
+        ["application/pdf"] = ".pdf",
+        ["image/jpeg"] = ".jpg",
+        ["image/png"] = ".png",
     };
 
     public async Task<Result<AttachmentDto>> UploadAsync(
@@ -32,7 +38,7 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
             return Result<AttachmentDto>.Failure("File exceeds the 10MB limit.");
         }
 
-        if (!AllowedContentTypes.Contains(request.ContentType))
+        if (!AllowedContentTypes.TryGetValue(request.ContentType, out var extension))
         {
             return Result<AttachmentDto>.Failure("Only PDF, JPEG, and PNG files are allowed.");
         }
@@ -54,15 +60,21 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
             return Result<AttachmentDto>.Failure("You are not authorized to attach files to this record.");
         }
 
-        var storedFileName = $"{Guid.NewGuid()}{Path.GetExtension(request.FileName)}";
+        var id = IdFor(entityType, entityId, uploaderEmployeeId, request);
+        if (await dbContext.Attachments.FindAsync([id], cancellationToken) is { } earlierAttachment)
+        {
+            return Result<AttachmentDto>.Success(ToDto(earlierAttachment, uploader.FullName));
+        }
+
+        var storedFileName = $"{Guid.NewGuid()}{extension}";
         await fileStorage.SaveAsync(storedFileName, request.Content, request.ContentType, cancellationToken);
 
         var attachment = new Attachment
         {
-            Id = Guid.NewGuid(),
+            Id = id,
             EntityType = entityType,
             EntityId = entityId,
-            FileName = request.FileName,
+            FileName = FitFileName(request.FileName),
             StoredFileName = storedFileName,
             ContentType = request.ContentType,
             SizeBytes = request.Content.Length,
@@ -70,9 +82,58 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
         };
 
         dbContext.Attachments.Add(attachment);
-        await dbContext.SaveChangesAsync(cancellationToken);
+
+        try
+        {
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            // The same photo may have arrived twice at the same moment. The database keeps only the
+            // first one, since they share an id.
+            dbContext.ChangeTracker.Clear();
+            if (await dbContext.Attachments.FindAsync([id], cancellationToken) is { } otherAttachment)
+            {
+                return Result<AttachmentDto>.Success(ToDto(otherAttachment, uploader.FullName));
+            }
+
+            throw;
+        }
 
         return Result<AttachmentDto>.Success(ToDto(attachment, uploader.FullName));
+    }
+
+    // If the reply gets lost, the mobile app can't tell that an incident's photo did arrive, so it sends
+    // it again. The same photo gets the same id, so it isn't added twice. On other records, attaching the
+    // same file again can be deliberate, for example to go back to an earlier version, so both are kept.
+    private static Guid IdFor(
+        AttachmentEntityType entityType, Guid entityId, Guid uploaderEmployeeId, UploadAttachmentRequest request)
+    {
+        if (entityType != AttachmentEntityType.IncidentReport)
+        {
+            return Guid.NewGuid();
+        }
+
+        var contentHash = SHA256.HashData(request.Content);
+        var details = new { entityId, uploaderEmployeeId, request.FileName, request.ContentType, contentHash };
+        return new Guid(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(details)).AsSpan(0, 16));
+    }
+
+    // Shortens a very long name, but keeps the extension, by which a computer knows how to open the file.
+    private static string FitFileName(string fileName)
+    {
+        if (fileName.Length <= Attachment.MaxFileNameLength)
+        {
+            return fileName;
+        }
+
+        var extension = Path.GetExtension(fileName);
+        if (extension.Length > 10)
+        {
+            extension = string.Empty;
+        }
+
+        return fileName[..^extension.Length].Shorten(Attachment.MaxFileNameLength - extension.Length) + extension;
     }
 
     public async Task<Result<IReadOnlyList<AttachmentDto>>> GetForEntityAsync(
@@ -135,6 +196,29 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
         return Result<AttachmentContentDto>.Success(new AttachmentContentDto(attachment.FileName, attachment.ContentType, content));
     }
 
+    public async Task DeleteForEntityAsync(AttachmentEntityType entityType, Guid entityId)
+    {
+        var attachments = await dbContext.Attachments
+            .Where(a => a.EntityType == entityType && a.EntityId == entityId)
+            .ToListAsync();
+
+        dbContext.Attachments.RemoveRange(attachments);
+        await dbContext.SaveChangesAsync();
+
+        foreach (var attachment in attachments)
+        {
+            try
+            {
+                await fileStorage.DeleteAsync(attachment.StoredFileName);
+            }
+            catch (Exception ex)
+            {
+                // The record itself is gone, so whoever deleted it shouldn't be told that this failed.
+                logger.LogError(ex, "The file {StoredFileName} of a deleted record could not be deleted.", attachment.StoredFileName);
+            }
+        }
+    }
+
     private async Task<(bool CanUpload, bool CanView)?> GetAccessAsync(
         AttachmentEntityType entityType, Guid entityId, Employee requester, CancellationToken cancellationToken)
     {
@@ -175,7 +259,8 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
                     .FirstOrDefaultAsync(l => l.Id == entityId, cancellationToken);
                 if (leaveRequest is null) return null;
                 var isLeaveOwner = leaveRequest.EmployeeId == requester.Id;
-                var isLeaveReviewer = requester.Role is EmployeeRole.LineManager or EmployeeRole.HR or EmployeeRole.Executive;
+                var isLeaveReviewer = requester.Role is EmployeeRole.HR or EmployeeRole.Executive
+                    || await dbContext.LooksAfterAsync(requester, leaveRequest.EmployeeId, cancellationToken);
                 // Only the employee attaches their own medical certificate; owner + reviewers can view it.
                 return (isLeaveOwner, isLeaveOwner || isLeaveReviewer);
 
@@ -185,7 +270,7 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
                 if (appointment is null) return null;
                 var isAppointmentOwner = appointment.EmployeeId == requester.Id;
                 var isAppointmentManager = requester.Role == EmployeeRole.SafetyOfficer;
-                return (isAppointmentManager, isAppointmentOwner || isAppointmentManager);
+                return (isAppointmentOwner || isAppointmentManager, isAppointmentOwner || isAppointmentManager);
 
             case AttachmentEntityType.WorkShiftSchedule:
                 var scheduleDocumentExists = await dbContext.PostedScheduleDocuments.AnyAsync(d => d.Id == entityId, cancellationToken);
@@ -197,10 +282,12 @@ public class AttachmentService(ApplicationDbContext dbContext, IFileStorage file
                 var task = await dbContext.BoardTasks
                     .FirstOrDefaultAsync(t => t.Id == entityId, cancellationToken);
                 if (task is null) return null;
-                var isTaskAssignee = task.AssigneeEmployeeId == requester.Id;
-                var isBoardOwner = await dbContext.Boards
-                    .AnyAsync(b => b.Id == task.BoardId && b.OwnerEmployeeId == requester.Id, cancellationToken);
-                return (isTaskAssignee || isBoardOwner, isTaskAssignee || isBoardOwner);
+                // Everyone on the board can see, edit and complete its tasks, so also add proof of the work.
+                var isOnBoard = await dbContext.Boards.AnyAsync(
+                    b => b.Id == task.BoardId
+                        && (b.OwnerEmployeeId == requester.Id || b.Members.Any(m => m.EmployeeId == requester.Id)),
+                    cancellationToken);
+                return (isOnBoard, isOnBoard);
 
             default:
                 return null;

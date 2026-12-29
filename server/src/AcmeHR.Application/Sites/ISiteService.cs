@@ -4,7 +4,7 @@ namespace AcmeHR.Application.Sites;
 
 public interface ISiteService
 {
-    Task<IReadOnlyList<SiteDto>> GetActiveAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SiteOptionDto>> GetActiveAsync(CancellationToken cancellationToken = default);
 
     Task<IReadOnlyList<SiteDto>> GetAllAsync(CancellationToken cancellationToken = default);
 

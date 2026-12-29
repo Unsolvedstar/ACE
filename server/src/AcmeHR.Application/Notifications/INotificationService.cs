@@ -8,6 +8,9 @@ public interface INotificationService
 
     Task CreateForManyAsync(IEnumerable<Guid> recipientEmployeeIds, string message, string? link, CancellationToken cancellationToken = default);
 
+    // Doesn't save them: they are saved together with what they are about, in the caller's own next save.
+    void AddForMany(IEnumerable<Guid> recipientEmployeeIds, string message, string? link);
+
     Task<IReadOnlyList<NotificationDto>> GetMineAsync(Guid employeeId, CancellationToken cancellationToken = default);
 
     Task<int> GetUnreadCountAsync(Guid employeeId, CancellationToken cancellationToken = default);
