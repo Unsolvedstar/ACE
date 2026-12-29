@@ -27,7 +27,7 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
             }
         }
 
-        var placement = await ResolvePlacementAsync(request.SpaceId, request.FolderId, cancellationToken);
+        var placement = await ResolvePlacementAsync(request.SpaceId, request.FolderId, ownerEmployeeId, cancellationToken);
         if (!placement.Succeeded)
         {
             return Result<BoardDto>.Failure(placement.Error!);
@@ -36,7 +36,7 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
         var memberIds = request.InitialMemberEmployeeIds.Distinct().Where(id => id != ownerEmployeeId).ToList();
         if (memberIds.Count > 0)
         {
-            var validCount = await dbContext.Employees.CountAsync(e => memberIds.Contains(e.Id), cancellationToken);
+            var validCount = await dbContext.Employees.CountAsync(e => memberIds.Contains(e.Id) && e.IsActive, cancellationToken);
             if (validCount != memberIds.Count)
             {
                 return Result<BoardDto>.Failure("One or more selected members could not be found.");
@@ -148,7 +148,7 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
             return Result<BoardDto>.Failure("Only the board owner can add members.");
         }
 
-        var employeeExists = await dbContext.Employees.AnyAsync(e => e.Id == request.EmployeeId, cancellationToken);
+        var employeeExists = await dbContext.Employees.AnyAsync(e => e.Id == request.EmployeeId && e.IsActive, cancellationToken);
         if (!employeeExists)
         {
             return Result<BoardDto>.Failure("Employee not found.");
@@ -182,6 +182,11 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
         if (board.OwnerEmployeeId != ownerEmployeeId)
         {
             return Result<BoardDto>.Failure("Only the board owner can remove members.");
+        }
+
+        if (employeeId == board.OwnerEmployeeId)
+        {
+            return Result<BoardDto>.Failure("The owner can't be removed from their own board.");
         }
 
         var member = await dbContext.BoardMembers
@@ -221,7 +226,7 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
             return Result<BoardDto>.Failure("Only the board owner can move this board.");
         }
 
-        var placement = await ResolvePlacementAsync(request.SpaceId, request.FolderId, cancellationToken);
+        var placement = await ResolvePlacementAsync(request.SpaceId, request.FolderId, ownerEmployeeId, cancellationToken);
         if (!placement.Succeeded)
         {
             return Result<BoardDto>.Failure(placement.Error!);
@@ -238,11 +243,16 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
     // through the Folder nav) so that deleting a Folder — which SetNulls Board.FolderId — leaves
     // the board correctly parented at the Space level instead of becoming unsorted.
     private async Task<Result<(Guid? SpaceId, Guid? FolderId)>> ResolvePlacementAsync(
-        Guid? requestedSpaceId, Guid? requestedFolderId, CancellationToken cancellationToken)
+        Guid? requestedSpaceId, Guid? requestedFolderId, Guid requesterId, CancellationToken cancellationToken)
     {
+        // Someone else's space is treated as if it didn't exist: they never agreed to have this board in it.
+        var ownSpaces = dbContext.Spaces
+            .Where(s => s.OwnerEmployeeId == requesterId || s.Members.Any(m => m.EmployeeId == requesterId));
+
         if (requestedFolderId.HasValue)
         {
-            var folder = await dbContext.Folders.FirstOrDefaultAsync(f => f.Id == requestedFolderId.Value, cancellationToken);
+            var folder = await dbContext.Folders.FirstOrDefaultAsync(
+                f => f.Id == requestedFolderId.Value && ownSpaces.Any(s => s.Id == f.SpaceId), cancellationToken);
             if (folder is null)
             {
                 return Result<(Guid?, Guid?)>.Failure("The selected folder could not be found.");
@@ -258,7 +268,7 @@ public class BoardService(ApplicationDbContext dbContext, INotificationService n
 
         if (requestedSpaceId.HasValue)
         {
-            var spaceExists = await dbContext.Spaces.AnyAsync(s => s.Id == requestedSpaceId.Value, cancellationToken);
+            var spaceExists = await ownSpaces.AnyAsync(s => s.Id == requestedSpaceId.Value, cancellationToken);
             if (!spaceExists)
             {
                 return Result<(Guid?, Guid?)>.Failure("The selected space could not be found.");

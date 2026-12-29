@@ -336,7 +336,7 @@ public class WorkflowRunExecutorTests
             .Returns(Task.CompletedTask);
 
         var notificationService = new NotificationService(dbContext);
-        var boardTaskService = new BoardTaskService(dbContext, notificationService);
+        var boardTaskService = TestServices.BoardTasks(dbContext);
         var toolDispatcher = new AgentToolDispatcher(boardTaskService, dbContext);
         var boardContextBuilder = new BoardContextBuilder(dbContext);
 

@@ -1,14 +1,18 @@
+using AcmeHR.Application.Attachments;
 using AcmeHR.Application.Common;
 using AcmeHR.Application.Notifications;
 using AcmeHR.Application.WorkShift;
 using AcmeHR.Domain.Entities;
+using AcmeHR.Domain.Enums;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
 namespace AcmeHR.Infrastructure.WorkShift;
 
-public class PostedScheduleDocumentService(ApplicationDbContext dbContext, INotificationService notificationService)
-    : IPostedScheduleDocumentService
+public class PostedScheduleDocumentService(
+    ApplicationDbContext dbContext,
+    INotificationService notificationService,
+    IAttachmentService attachmentService) : IPostedScheduleDocumentService
 {
     public async Task<Result<PostedScheduleDocumentDto>> CreateAsync(
         Guid postedByEmployeeId, CreateScheduleDocumentRequest request, CancellationToken cancellationToken = default)
@@ -60,6 +64,7 @@ public class PostedScheduleDocumentService(ApplicationDbContext dbContext, INoti
 
         dbContext.PostedScheduleDocuments.Remove(entity);
         await dbContext.SaveChangesAsync(cancellationToken);
+        await attachmentService.DeleteForEntityAsync(AttachmentEntityType.WorkShiftSchedule, id);
 
         return Result<bool>.Success(true);
     }

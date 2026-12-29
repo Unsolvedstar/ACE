@@ -8,6 +8,7 @@ public class CreateBoardRequestValidator : AbstractValidator<CreateBoardRequest>
     {
         RuleFor(x => x.Name).NotEmpty().MaximumLength(150);
         RuleFor(x => x.Description).MaximumLength(1000);
+        RuleFor(x => x.Priority).IsInEnum();
         RuleFor(x => x.InitialMemberEmployeeIds).NotNull();
     }
 }
@@ -18,6 +19,8 @@ public class UpdateBoardRequestValidator : AbstractValidator<UpdateBoardRequest>
     {
         RuleFor(x => x.Name).NotEmpty().MaximumLength(150);
         RuleFor(x => x.Description).MaximumLength(1000);
+        RuleFor(x => x.Priority).IsInEnum();
+        RuleFor(x => x.Status).IsInEnum();
     }
 }
 

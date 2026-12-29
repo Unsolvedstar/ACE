@@ -1,5 +1,7 @@
 using AcmeHR.Application.Attachments;
 using AcmeHR.Infrastructure.Attachments;
+using AcmeHR.Infrastructure.Boards;
+using AcmeHR.Infrastructure.Notifications;
 using AcmeHR.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -10,6 +12,9 @@ public static class TestServices
 {
     public static AttachmentService Attachments(ApplicationDbContext dbContext, IFileStorage? files = null) =>
         new(dbContext, files ?? new InMemoryFileStorage(), NullLogger<AttachmentService>.Instance);
+
+    public static BoardTaskService BoardTasks(ApplicationDbContext dbContext, IFileStorage? files = null) =>
+        new(dbContext, new NotificationService(dbContext), Attachments(dbContext, files));
 }
 
 public sealed class InMemoryFileStorage : IFileStorage
